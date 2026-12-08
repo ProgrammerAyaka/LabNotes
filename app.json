@@ -1,25 +1,55 @@
 {
   "expo": {
-    "name": "labnotes-expo",
-    "slug": "labnotes-expo",
+    "name": "LabNotes",
+    "slug": "labnotes",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.labnotes.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "用于拍摄实验过程与结果照片（如蛋白胶图、离心管与细胞状态）并自动归档。",
+        "NSPhotoLibraryUsageDescription": "用于从相册导入实验照片并生成规范图注。"
+      }
     },
     "android": {
+      "package": "com.labnotes.app",
+      "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#E6F4F1",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.VIBRATE",
+        "android.permission.RECORD_AUDIO"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "允许 LabNotes 访问相册以导入实验照片并生成图注。",
+          "cameraPermission": "允许 LabNotes 使用相机拍摄实验过程与结果照片。"
+        }
+      ],
+      "expo-sharing",
+      "expo-font"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bfd470e9-55b4-4f67-bed0-5063719077ab"
+      }
     }
   }
 }

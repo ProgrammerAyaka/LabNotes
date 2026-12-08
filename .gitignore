@@ -31,7 +31,13 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
+
+# local AI agent workspace configs & planning notes
+.agents/
+USER_STORY_MAP.md
 
 # typescript
 *.tsbuildinfo

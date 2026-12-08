@@ -1,0 +1,143 @@
+# LabNotes · AI 移动生物实验记录与 SOP 助手
+
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
+[![Expo](https://img.shields.io/badge/Expo-~58.1-000020.svg)](https://expo.dev/)
+[![React Native](https://img.shields.io/badge/React_Native-0.88-61DAFB.svg)](https://reactnative.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6.svg)](https://www.typescriptlang.org/)
+
+**LabNotes** 是一款面向生物湿实验新手与科研人员的开源移动端实验助手（支持 iOS / Android / Web）。它帮助你在实验台前把零碎的口头交代、随手拍摄的过程/结果照片和碎片备注，实时转化为结构化的规范实验报告，并逐步沉淀为可复用、可分享的个人标准 SOP。
+
+> **隐私优先 · BYOK（自带密钥）**：所有实验记录、照片与 API Key 均保存在本地设备中（原生端 API Key 经 `expo-secure-store` 加密存储），不经过任何第三方中转服务器；同时内置**本地演示模式（Mock）**，无需配置 API Key 即可完整体验核心流程。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/01-home-plan.jpg" width="240" alt="实验台与拍照识别 SOP" /><br />
+      <sub><b>1. 实验台规划与 SOP 识图导入</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/02-step-execution.jpg" width="240" alt="步骤防坑提醒与快捷倒计时" /><br />
+      <sub><b>2. 步骤指引、防坑提醒与倒计时</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/03-ai-photo-caption.jpg" width="240" alt="AI 识图图注与规范记录补全" /><br />
+      <sub><b>3. AI 识图图注与胶图质检排错</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/04-recipe-calculator.jpg" width="240" alt="配液与稀释计算器" /><br />
+      <sub><b>4. 配液缩放与溶液稀释计算器</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/05-structured-report.jpg" width="240" alt="结构化实验报告与导出" /><br />
+      <sub><b>5. 结构化实验报告与 MD/PDF 导出</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/screenshots/06-personal-sop.jpg" width="240" alt="个人标准 SOP 沉淀与迭代" /><br />
+      <sub><b>6. 个人标准 SOP 沉淀、分享与升级</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 核心功能
+
+### 1. 动前规划：从模糊想法或纸质 Protocol 到可执行清单
+* **AI 步骤规划与必拍打卡点**：只需输入模糊的实验标题（如“跑蛋白胶”）及零碎补充，AI 自动生成 5–7 步清晰操作清单、避坑提醒与 2–3 个关键“必拍照片打卡点”。
+* **大项目上下文衔接**：支持创建科研大项目并归类历史实验，AI 规划今日步骤时自动衔接该项目近期的实验进展与遗留建议。
+* **拍照/文本导入 SOP**：直接拍摄白板笔记、师兄师姐的手写注意事项或粘贴冗长文本 Protocol，由视觉/语言模型拆解为标准分步清单。
+
+### 2. 动中记录：适配实验台双手受限场景
+* **拍照绑定步骤 + 自动生成规范图注**：在对应步骤下随手拍照并附上几个碎字备注（如泳道顺序、温度、异常现象），AI 结合视觉内容与步骤上下文自动补全规范图注与标准实验描述。
+* **实验结果质检与排错诊断**：针对蛋白胶图、菌落、细胞状态等结果照片，由 AI 识别常见图像特征（如条带拖尾、弥散、空白等），输出可能原因排查与下次优化建议。
+* **步骤倒计时与灵活调整**：支持按步骤启动离心/孵育/电泳倒计时提醒，支持实时增删改步骤及调整步骤顺序。
+* **试剂配方比例换算器**：直接调用已沉淀 SOP 中的试剂配方（如琼脂糖凝胶、LB 培养基、缓冲液），输入目标总体积即可自动按比例换算各组分用量并一键同步回当前实验。
+
+### 3. 动后沉淀：规范归档、SOP 演进与一键分享
+* **一键生成结构化实验报告**：点击结束实验后，自动汇总实验目的、操作流程回顾、结果图集、异常备注与下一步建议，并按时间轴归档。
+* **个人专属 SOP 持续沉淀**：自动提炼同类历史实验中的成功关键参数、避坑经验与配方，沉淀并迭代升级个人 SOP，下次实验一键复用。
+* **SOP 跨人分享与导入**：支持将 SOP 生成**专属口令**、**双模 Markdown（人眼可读 + 机器可还原）**或 JSON 文件分享给课题组同学，对方一键粘贴即可导入。
+* **Markdown / PDF 导出**：归档报告与 SOP 均支持一键导出为带图 PDF 或 Markdown 文件，直接用于组会汇报、实验记录本留档或文档库整理。
+
+---
+
+## 技术栈与项目结构
+
+* **框架**：Expo (`~58.1`) + React Native (`0.88`) + React (`19.3`) + TypeScript (`6.0`)
+* **本地存储**：`@react-native-async-storage/async-storage`、`expo-secure-store`、`expo-file-system`
+* **多媒体与导出**：`expo-image-picker`、`expo-print`、`expo-sharing`、`expo-clipboard`、`expo-document-picker`
+* **AI 接入**：兼容 OpenAI Chat Completions 标准接口（默认预设支持阿里云百炼 / DeepSeek / 通义千问等文本与视觉多模态模型）
+
+```text
+LabNotes/
+├── App.tsx                     # 应用主入口与页面状态管理
+├── app.json                    # Expo 应用配置与权限声明
+├── eas.json                    # EAS 云端构建配置
+├── assets/                     # 应用图标与启动图资源
+└── src/
+    ├── components/             # 弹窗与交互组件（配液换算、SOP 分享/导入、图片预览、步骤排序等）
+    ├── screens/                # 主界面（实验台、归档列表、报告详情、SOP 库、设置等）
+    ├── services/               # AI 调用封装、Markdown/PDF 导出、SOP 分享编解码
+    ├── storage/                # 本地持久化与图片归档存储
+    ├── theme/                  # 色彩与间距主题定义
+    ├── types/                  # 核心数据结构与类型定义
+    └── utils/                  # 格式化、倒计时与弹窗工具
+```
+
+---
+
+## 快速开始
+
+### 环境要求
+* Node.js >= 20
+* npm（或兼容包管理器）
+* 移动设备安装 **Expo Go**，或本地配置 iOS Simulator / Android Emulator
+
+### 1. 安装依赖并启动
+
+```bash
+git clone https://github.com/ProgrammerAyaka/LabNotes.git
+cd LabNotes
+npm install
+npx expo start
+```
+
+按终端提示选择运行目标：
+* 扫描二维码在真机（Expo Go）预览
+* 按 `i` 启动 iOS 模拟器 / 按 `a` 启动 Android 模拟器 / 按 `w` 启动 Web 预览
+
+### 2. 配置 AI 模型（可选）
+1. 应用默认开启 **本地演示模式（Mock）**，无需配置任何 Key 即可完整试用界面与流程。
+2. 进入底部 **设置（Settings）** 页面，填写任意兼容 OpenAI 格式的 `Base URL`、`API Key` 与模型名称（支持单独指定视觉模型），关闭“本地演示模式”并点击测试连通即可启用真实 AI 能力。
+
+### 3. 类型检查
+
+```bash
+npx tsc --noEmit
+```
+
+### 4. 自行打包（Fork / 二次构建说明）
+如需使用你自己的 Expo 账号通过 EAS Build 打包 APK / IPA，请先修改 [app.json](./app.json) 中的以下字段：
+* `expo.ios.bundleIdentifier`（替换为你的反向域名）
+* `expo.android.package`（替换为你的包名）
+* `expo.extra.eas.projectId`（删除后运行 `npx eas-cli init` 绑定你自己的 EAS 项目）
+
+---
+
+## 开源协议
+
+Copyright © 2026 Ayaka.
+
+本项目采用 [GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE) 协议开源。如需闭源商用授权，请联系版权所有者。
+
+---
+
+## 参与贡献
+
+欢迎提交 Issue 反馈实验场景需求或 Bug！如果你打算提交 Pull Request，请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)（包含贡献者许可声明）。
