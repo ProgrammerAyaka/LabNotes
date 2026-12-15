@@ -1,16 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
+  ToastAndroid,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
+import { ActiveTimerBar } from './src/components/experiment/ActiveTimerBar';
+import { ScalePressable } from './src/components/motion/ScalePressable';
+import { ScreenTransition } from './src/components/motion/ScreenTransition';
+import { TimerProvider, useTimers } from './src/context/TimerContext';
+import { useHardwareBack } from './src/hooks/useHardwareBack';
 import { ArchiveListScreen } from './src/screens/ArchiveListScreen';
 import { ExperimentRunScreen } from './src/screens/ExperimentRunScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -19,6 +25,11 @@ import { SettingsScreen } from './src/screens/SettingsScreen';
 import { SopDetailScreen } from './src/screens/SopDetailScreen';
 import { SopLibraryScreen } from './src/screens/SopLibraryScreen';
 import { createExperimentFromSop } from './src/services/aiClient';
+import { RestoredBackupPayload } from './src/services/backupService';
+import {
+  collectExperimentPhotoUris,
+  deletePhotoFilesIfUnreferenced,
+} from './src/services/imageManager';
 import {
   createId,
   loadAISettings,
@@ -31,6 +42,7 @@ import {
   saveSops,
 } from './src/storage/storage';
 import { colors, spacing } from './src/theme/colors';
+import { motion } from './src/theme/motion';
 import {
   AISettings,
   DEFAULT_AI_SETTINGS,
@@ -41,7 +53,19 @@ import {
 
 type TabKey = 'bench' | 'archive' | 'sops' | 'settings';
 
-function MainApp() {
+function MainApp({
+  pendingOpenExperimentId,
+  onClearPendingOpen,
+}: {
+  pendingOpenExperimentId: string | null;
+  onClearPendingOpen: () => void;
+}) {
+  const {
+    timers: allTimers,
+    togglePauseTimer,
+    dismissTimer,
+    clearTimersForExperiment,
+  } = useTimers();
   const [hydrated, setHydrated] = useState(false);
   const [projects, setProjects] = useState<LabProject[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
@@ -49,10 +73,26 @@ function MainApp() {
   const [settings, setSettings] = useState<AISettings>(DEFAULT_AI_SETTINGS);
 
   const [activeTab, setActiveTab] = useState<TabKey>('bench');
+  const [tabHistory, setTabHistory] = useState<TabKey[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [viewingArchiveProjectId, setViewingArchiveProjectId] = useState<string | null>(null);
   const [runningExperimentId, setRunningExperimentId] = useState<string | null>(null);
   const [viewingReportId, setViewingReportId] = useState<string | null>(null);
   const [viewingSopId, setViewingSopId] = useState<string | null>(null);
+  const lastBackPressRef = useRef<number>(0);
+
+  const navigateToTab = (nextTab: TabKey) => {
+    if (nextTab === activeTab) return;
+    if (nextTab === 'bench') {
+      setTabHistory([]);
+    } else {
+      setTabHistory((prev) => {
+        const filtered = prev.filter((t) => t !== nextTab);
+        return [...filtered, activeTab];
+      });
+    }
+    setActiveTab(nextTab);
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -118,6 +158,9 @@ function MainApp() {
     if (selectedProjectId === projectId) {
       setSelectedProjectId(null);
     }
+    if (viewingArchiveProjectId === projectId) {
+      setViewingArchiveProjectId(null);
+    }
   };
 
   const handleExperimentCreated = (created: Experiment) => {
@@ -134,7 +177,7 @@ function MainApp() {
     setViewingReportId(null);
     setViewingSopId(null);
     setRunningExperimentId(created.id);
-    setActiveTab('bench');
+    navigateToTab('bench');
   };
 
   const handleStartFromSop = (sop: PersonalSop, projectId?: string) => {
@@ -148,7 +191,7 @@ function MainApp() {
       handleStartFromSop(sop, selectedProjectId ?? undefined);
     } else {
       setViewingSopId(sop.id);
-      setActiveTab('sops');
+      navigateToTab('sops');
     }
   };
 
@@ -184,14 +227,23 @@ function MainApp() {
       item.id === archived.id ? archived : item
     );
     persistExperiments(next);
+    void clearTimersForExperiment(archived.id);
     setRunningExperimentId(null);
-    setActiveTab('archive');
+    navigateToTab('archive');
     setViewingReportId(archived.id);
   };
 
   const handleDeleteExperiment = (id: string) => {
+    const target = experiments.find((item) => item.id === id);
     const next = experiments.filter((item) => item.id !== id);
     persistExperiments(next);
+    void clearTimersForExperiment(id);
+    if (target) {
+      const candidateUris = collectExperimentPhotoUris(target);
+      if (candidateUris.length > 0) {
+        void deletePhotoFilesIfUnreferenced(candidateUris, next);
+      }
+    }
     if (runningExperimentId === id) setRunningExperimentId(null);
     if (viewingReportId === id) setViewingReportId(null);
   };
@@ -201,12 +253,32 @@ function MainApp() {
     setViewingReportId(null);
     setViewingSopId(null);
     setRunningExperimentId(null);
-    setActiveTab('bench');
+    navigateToTab('bench');
   };
 
   const handleSaveSettings = async (next: AISettings) => {
     await saveAISettings(next);
     setSettings(next);
+  };
+
+  const handleRestoreBackup = async (payload: RestoredBackupPayload) => {
+    await Promise.all([
+      saveProjects(payload.projects),
+      saveSops(payload.sops),
+      saveExperiments(payload.experiments),
+      payload.settings ? saveAISettings(payload.settings) : Promise.resolve(),
+    ]);
+    setProjects(payload.projects);
+    setSops(payload.sops);
+    setExperiments(payload.experiments);
+    if (payload.settings) {
+      setSettings(payload.settings);
+    }
+    setSelectedProjectId(null);
+    setViewingArchiveProjectId(null);
+    setRunningExperimentId(null);
+    setViewingReportId(null);
+    setViewingSopId(null);
   };
 
   const sortedProjects = useMemo(
@@ -252,6 +324,75 @@ function MainApp() {
     [sops, viewingSopId]
   );
 
+  // 点击系统倒计时通知横幅后，自动直达对应实验
+  useEffect(() => {
+    if (!hydrated || !pendingOpenExperimentId) return;
+    const target = experiments.find((e) => e.id === pendingOpenExperimentId);
+    if (target) {
+      if (target.status === 'in_progress') {
+        setViewingReportId(null);
+        setViewingSopId(null);
+        setRunningExperimentId(target.id);
+      } else {
+        setRunningExperimentId(null);
+        setViewingSopId(null);
+        setViewingReportId(target.id);
+      }
+    }
+    onClearPendingOpen();
+  }, [hydrated, pendingOpenExperimentId, experiments, onClearPendingOpen]);
+
+  const floatingGlobalTimers = useMemo(
+    () =>
+      runningExperiment
+        ? allTimers.filter((t) => t.experimentId !== runningExperiment.id)
+        : allTimers,
+    [allTimers, runningExperiment]
+  );
+
+  // 适配 Android 系统级返回键 / 侧滑返回手势，逐层返回而非直接退出应用
+  useHardwareBack(() => {
+    if (!hydrated) return false;
+
+    if (runningExperiment) {
+      setRunningExperimentId(null);
+      return true;
+    }
+    if (viewingReport) {
+      setViewingReportId(null);
+      return true;
+    }
+    if (viewingSop) {
+      setViewingSopId(null);
+      return true;
+    }
+    if (activeTab === 'archive' && viewingArchiveProjectId) {
+      setViewingArchiveProjectId(null);
+      return true;
+    }
+    if (tabHistory.length > 0) {
+      const prevTab = tabHistory[tabHistory.length - 1];
+      setTabHistory((prev) => prev.slice(0, -1));
+      setActiveTab(prevTab);
+      return true;
+    }
+    if (activeTab !== 'bench') {
+      setActiveTab('bench');
+      return true;
+    }
+
+    // 处于首页根界面时：2 秒内连按两次返回才退出应用，防止误触退出
+    const now = Date.now();
+    if (now - lastBackPressRef.current < 2000) {
+      return false;
+    }
+    lastBackPressRef.current = now;
+    if (Platform.OS === 'android') {
+      ToastAndroid.show('再按一次返回退出 LabNotes', ToastAndroid.SHORT);
+    }
+    return true;
+  });
+
   if (!hydrated) {
     return (
       <View style={styles.loadingScreen}>
@@ -262,16 +403,44 @@ function MainApp() {
   }
 
   const isDetailOpen = Boolean(runningExperiment || viewingReport || viewingSop);
+  const currentTransitionKey = runningExperiment
+    ? `detail_run_${runningExperiment.id}`
+    : viewingReport
+    ? `detail_report_${viewingReport.id}`
+    : viewingSop
+    ? `detail_sop_${viewingSop.id}`
+    : `tab_${activeTab}`;
 
   return (
     <View style={styles.webOuterShell}>
       <SafeAreaView style={styles.appFrame} edges={['top', 'bottom']}>
         <StatusBar style="dark" />
 
+        {floatingGlobalTimers.length > 0 && (
+          <ActiveTimerBar
+            timers={floatingGlobalTimers}
+            showExperimentTitle
+            onPressTimer={(t) => {
+              if (t.experimentId) {
+                setViewingReportId(null);
+                setViewingSopId(null);
+                setRunningExperimentId(t.experimentId);
+              }
+            }}
+            onTogglePause={(stepId) => void togglePauseTimer(stepId)}
+            onDismiss={(stepId) => void dismissTimer(stepId)}
+          />
+        )}
+
         <View style={styles.screenArea}>
+          <ScreenTransition
+            transitionKey={currentTransitionKey}
+            variant={isDetailOpen ? 'detail' : 'tab'}
+          >
           {runningExperiment ? (
             <ExperimentRunScreen
               experiment={runningExperiment}
+              allExperiments={experiments}
               projects={sortedProjects}
               sops={sortedSops}
               settings={settings}
@@ -315,16 +484,18 @@ function MainApp() {
               onCreateProject={handleCreateProject}
               onExperimentCreated={handleExperimentCreated}
               onStartFromSop={handleStartFromSop}
-              onOpenSopLibrary={() => setActiveTab('sops')}
+              onOpenSopLibrary={() => navigateToTab('sops')}
               onResumeExperiment={(id) => setRunningExperimentId(id)}
               onCancelExperiment={handleDeleteExperiment}
-              onOpenSettings={() => setActiveTab('settings')}
+              onOpenSettings={() => navigateToTab('settings')}
             />
           ) : activeTab === 'archive' ? (
             <ArchiveListScreen
               projects={sortedProjects}
               allExperiments={experiments}
               archivedExperiments={archivedExperiments}
+              activeProjectId={viewingArchiveProjectId}
+              onChangeActiveProjectId={setViewingArchiveProjectId}
               onCreateProject={handleCreateProject}
               onUpdateProject={handleUpdateProject}
               onDeleteProject={handleDeleteProject}
@@ -332,7 +503,7 @@ function MainApp() {
               onResumeExperiment={(id) => setRunningExperimentId(id)}
               onOpenReport={(id) => setViewingReportId(id)}
               onDeleteExperiment={handleDeleteExperiment}
-              onGoHome={() => setActiveTab('bench')}
+              onGoHome={() => navigateToTab('bench')}
             />
           ) : activeTab === 'sops' ? (
             <SopLibraryScreen
@@ -349,9 +520,14 @@ function MainApp() {
           ) : (
             <SettingsScreen
               settings={settings}
+              projects={sortedProjects}
+              sops={sortedSops}
+              experiments={experiments}
               onSaveSettings={handleSaveSettings}
+              onRestoreBackup={handleRestoreBackup}
             />
           )}
+          </ScreenTransition>
         </View>
 
         {/* Bottom Tab Bar (hidden when inside detail views) */}
@@ -362,25 +538,25 @@ function MainApp() {
               label="实验台"
               active={activeTab === 'bench'}
               badgeCount={inProgressExperiments.length}
-              onPress={() => setActiveTab('bench')}
+              onPress={() => navigateToTab('bench')}
             />
             <TabButton
               icon={activeTab === 'archive' ? 'folder-open' : 'folder-open-outline'}
               label="项目档案"
               active={activeTab === 'archive'}
-              onPress={() => setActiveTab('archive')}
+              onPress={() => navigateToTab('archive')}
             />
             <TabButton
               icon={activeTab === 'sops' ? 'library' : 'library-outline'}
               label="SOP 技能"
               active={activeTab === 'sops'}
-              onPress={() => setActiveTab('sops')}
+              onPress={() => navigateToTab('sops')}
             />
             <TabButton
               icon={activeTab === 'settings' ? 'settings' : 'settings-outline'}
               label="AI 设置"
               active={activeTab === 'settings'}
-              onPress={() => setActiveTab('settings')}
+              onPress={() => navigateToTab('settings')}
             />
           </View>
         )}
@@ -404,9 +580,32 @@ function TabButton({
   badgeCount,
   onPress,
 }: TabButtonProps) {
+  const iconScale = useRef(new Animated.Value(active ? 1.06 : 1)).current;
+
+  useEffect(() => {
+    Animated.spring(iconScale, {
+      toValue: active ? 1.06 : 1,
+      tension: motion.springTension,
+      friction: motion.springFriction,
+      useNativeDriver: true,
+    }).start();
+  }, [active, iconScale]);
+
   return (
-    <Pressable style={styles.tabItem} onPress={onPress}>
-      <View style={styles.tabIconWrap}>
+    <ScalePressable
+      style={styles.tabItem}
+      scaleTo={0.94}
+      onPress={onPress}
+    >
+      <View
+        style={[
+          styles.tabActiveBar,
+          active && styles.tabActiveBarVisible,
+        ]}
+      />
+      <Animated.View
+        style={[styles.tabIconWrap, { transform: [{ scale: iconScale }] }]}
+      >
         <Ionicons
           name={icon}
           size={21}
@@ -419,18 +618,31 @@ function TabButton({
             </Text>
           </View>
         ) : null}
-      </View>
+      </Animated.View>
       <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>
         {label}
       </Text>
-    </Pressable>
+    </ScalePressable>
   );
 }
 
 export default function App() {
+  const [pendingOpenExperimentId, setPendingOpenExperimentId] = useState<string | null>(
+    null
+  );
+
   return (
     <SafeAreaProvider>
-      <MainApp />
+      <TimerProvider
+        onOpenExperimentFromNotification={(expId) =>
+          setPendingOpenExperimentId(expId)
+        }
+      >
+        <MainApp
+          pendingOpenExperimentId={pendingOpenExperimentId}
+          onClearPendingOpen={() => setPendingOpenExperimentId(null)}
+        />
+      </TimerProvider>
     </SafeAreaProvider>
   );
 }
@@ -481,6 +693,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
+    position: 'relative',
+  },
+  tabActiveBar: {
+    width: 22,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'transparent',
+    marginBottom: 2,
+  },
+  tabActiveBarVisible: {
+    backgroundColor: colors.primary,
   },
   tabIconWrap: {
     position: 'relative',

@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { diagnosisMeta, PhotoViewerModal } from '../components/PhotoViewerModal';
+import { useHardwareBack } from '../hooks/useHardwareBack';
 import {
   diagnoseResultPhoto,
   distillPersonalSop,
@@ -61,6 +62,16 @@ export function ReportDetailScreen({
     stepTitle: string;
     photo: StepPhoto;
   } | null>(null);
+
+  // 适配系统级返回：优先关闭项目选择浮层，否则返回档案列表
+  useHardwareBack(() => {
+    if (showProjectPicker) {
+      setShowProjectPicker(false);
+      return true;
+    }
+    onBack();
+    return true;
+  });
 
   const currentProject = useMemo(
     () => projects.find((p) => p.id === experiment.projectId) ?? null,

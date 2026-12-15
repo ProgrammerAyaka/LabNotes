@@ -20,6 +20,8 @@ interface ArchiveListScreenProps {
   projects: LabProject[];
   allExperiments: Experiment[];
   archivedExperiments: Experiment[];
+  activeProjectId: string | null;
+  onChangeActiveProjectId: (projectId: string | null) => void;
   onCreateProject: (name: string, description: string) => LabProject;
   onUpdateProject: (project: LabProject) => void;
   onDeleteProject: (projectId: string) => void;
@@ -36,6 +38,8 @@ export function ArchiveListScreen({
   projects,
   allExperiments,
   archivedExperiments,
+  activeProjectId,
+  onChangeActiveProjectId,
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
@@ -46,7 +50,7 @@ export function ArchiveListScreen({
   onGoHome,
 }: ArchiveListScreenProps) {
   const [viewMode, setViewMode] = useState<ArchiveViewMode>('projects');
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const setActiveProjectId = onChangeActiveProjectId;
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<LabProject | null>(null);

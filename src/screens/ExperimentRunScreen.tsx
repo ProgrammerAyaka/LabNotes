@@ -3,8 +3,8 @@ import * as ImagePicker from 'expo-image-picker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  AppState,
-  Image,
+  Animated,
+  Easing,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -12,21 +12,34 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  Vibration,
   View,
 } from 'react-native';
 
-import { diagnosisMeta, PhotoViewerModal } from '../components/PhotoViewerModal';
+import { ActiveTimerBar } from '../components/experiment/ActiveTimerBar';
+import { ExperimentStepCard } from '../components/experiment/ExperimentStepCard';
+import {
+  AddStepFormCard,
+  StepEditDraft,
+} from '../components/experiment/StepEditForm';
+import { ScalePressable } from '../components/motion/ScalePressable';
+import { PhotoViewerModal } from '../components/PhotoViewerModal';
 import { RecipeCalculatorModal } from '../components/RecipeCalculatorModal';
 import { StepReorderList } from '../components/StepReorderList';
+import { useTimers } from '../context/TimerContext';
+import { useHardwareBack } from '../hooks/useHardwareBack';
 import {
   diagnoseResultPhoto,
   generatePhotoCaption,
   generateStructuredReport,
   refineStepDescription,
 } from '../services/aiClient';
-import { createId, persistPickedPhoto, readPhotoBase64 } from '../storage/storage';
+import {
+  deletePhotoFilesIfUnreferenced,
+  processAndPersistPhoto,
+} from '../services/imageManager';
+import { createId, readPhotoBase64 } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
+import { configureSmoothLayoutTransition, motion } from '../theme/motion';
 import {
   AISettings,
   Experiment,
@@ -36,26 +49,10 @@ import {
   StepPhoto,
 } from '../types/lab';
 import { confirmAction, showNotice } from '../utils/confirm';
-import { captionSourceLabel, formatShortTime } from '../utils/format';
-import {
-  detectStepDurationSeconds,
-  formatCountdown,
-  formatDurationLabel,
-} from '../utils/timer';
-
-interface ActiveTimer {
-  stepId: string;
-  stepOrder: number;
-  stepTitle: string;
-  totalSeconds: number;
-  remainingSeconds: number;
-  endsAt: number;
-  paused: boolean;
-  finished: boolean;
-}
 
 interface ExperimentRunScreenProps {
   experiment: Experiment;
+  allExperiments: Experiment[];
   projects: LabProject[];
   sops: PersonalSop[];
   settings: AISettings;
@@ -64,14 +61,6 @@ interface ExperimentRunScreenProps {
   onCancelExperiment: (experimentId: string) => void;
   onBack: () => void;
 }
-
-const QUICK_FRAGMENT_CHIPS = [
-  '正常完成',
-  '1泳道Marker',
-  '有轻微气泡',
-  '参数略有调整',
-  '已标记管号',
-];
 
 interface WebSpeechRecognitionEvent {
   results: ArrayLike<ArrayLike<{ transcript: string }>>;
@@ -88,21 +77,13 @@ interface WebSpeechRecognition {
   stop: () => void;
 }
 
-interface StepEditDraft {
-  stepId: string;
-  title: string;
-  instruction: string;
-  caution: string;
-  photoRequired: boolean;
-  photoPrompt: string;
-}
-
 function renumberSteps(steps: ExperimentStep[]): ExperimentStep[] {
   return steps.map((s, idx) => ({ ...s, order: idx + 1 }));
 }
 
 export function ExperimentRunScreen({
   experiment,
+  allExperiments,
   projects,
   sops,
   settings,
@@ -139,100 +120,42 @@ export function ExperimentRunScreen({
     stepTitle: string;
     photo: StepPhoto;
   } | null>(null);
-  const [timers, setTimers] = useState<ActiveTimer[]>([]);
+  const {
+    getTimersForExperiment,
+    startTimer,
+    togglePauseTimer,
+    dismissTimer,
+  } = useTimers();
+  const timers = getTimersForExperiment(experiment.id);
   const [customMinInputs, setCustomMinInputs] = useState<Record<string, string>>({});
   const [calculatorOpen, setCalculatorOpen] = useState(false);
 
-  const alertedTimersRef = useRef<Set<string>>(new Set());
-
-  // 实时刷新倒计时（基于 wall-clock endsAt，锁屏或切换后台回来后时间依然精准）
-  useEffect(() => {
-    const hasRunning = timers.some((t) => !t.paused && !t.finished);
-    if (!hasRunning) return;
-
-    const tick = () => {
-      const now = Date.now();
-      const newlyFinished: ActiveTimer[] = [];
-
-      setTimers((prev) =>
-        prev.map((t) => {
-          if (t.paused || t.finished) return t;
-          const left = Math.max(0, Math.ceil((t.endsAt - now) / 1000));
-          if (left <= 0) {
-            if (!alertedTimersRef.current.has(t.stepId)) {
-              alertedTimersRef.current.add(t.stepId);
-              newlyFinished.push({ ...t, remainingSeconds: 0, finished: true });
-            }
-            return { ...t, remainingSeconds: 0, finished: true };
-          }
-          return { ...t, remainingSeconds: left };
-        })
-      );
-
-      if (newlyFinished.length > 0) {
-        if (Platform.OS !== 'web') {
-          Vibration.vibrate([0, 450, 200, 450, 200, 600]);
-        }
-        const first = newlyFinished[0];
-        showNotice(
-          '⏱ 实验倒计时已结束',
-          `第 ${first.stepOrder} 步「${first.stepTitle}」计时到点！请及时回到实验台操作或拍照留档。`
-        );
-      }
-    };
-
-    const interval = setInterval(tick, 500);
-    const appStateSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') tick();
-    });
-
-    return () => {
-      clearInterval(interval);
-      appStateSub.remove();
-    };
-  }, [timers.some((t) => !t.paused && !t.finished)]);
+  // 适配系统级返回：优先关闭步骤编辑 / 新增表单 / 排序模式，否则返回上一页
+  useHardwareBack(() => {
+    if (editingStep) {
+      setEditingStep(null);
+      return true;
+    }
+    if (addingStep) {
+      setAddingStep(false);
+      setInsertAfterStepId(null);
+      return true;
+    }
+    if (reorderMode) {
+      setReorderMode(false);
+      return true;
+    }
+    onBack();
+    return true;
+  });
 
   const startStepTimer = (step: ExperimentStep, totalSeconds: number) => {
-    if (totalSeconds <= 0) return;
-    alertedTimersRef.current.delete(step.id);
-    const now = Date.now();
-    const nextTimer: ActiveTimer = {
-      stepId: step.id,
-      stepOrder: step.order,
-      stepTitle: step.title,
+    void startTimer({
+      experimentId: experiment.id,
+      experimentTitle: experiment.title,
+      step,
       totalSeconds,
-      remainingSeconds: totalSeconds,
-      endsAt: now + totalSeconds * 1000,
-      paused: false,
-      finished: false,
-    };
-    setTimers((prev) => [
-      nextTimer,
-      ...prev.filter((t) => t.stepId !== step.id),
-    ]);
-  };
-
-  const togglePauseTimer = (stepId: string) => {
-    const now = Date.now();
-    setTimers((prev) =>
-      prev.map((t) => {
-        if (t.stepId !== stepId || t.finished) return t;
-        if (t.paused) {
-          return {
-            ...t,
-            paused: false,
-            endsAt: now + t.remainingSeconds * 1000,
-          };
-        }
-        const left = Math.max(0, Math.ceil((t.endsAt - now) / 1000));
-        return { ...t, paused: true, remainingSeconds: left };
-      })
-    );
-  };
-
-  const dismissTimer = (stepId: string) => {
-    alertedTimersRef.current.delete(stepId);
-    setTimers((prev) => prev.filter((t) => t.stepId !== stepId));
+    });
   };
 
   const handleSyncCalculatorToStep = (summaryText: string) => {
@@ -270,6 +193,19 @@ export function ExperimentRunScreen({
   );
 
   const doneCount = experiment.steps.filter((s) => s.completed).length;
+  const progressRatio =
+    experiment.steps.length > 0 ? doneCount / experiment.steps.length : 0;
+  const progressAnim = useRef(new Animated.Value(progressRatio)).current;
+
+  useEffect(() => {
+    Animated.timing(progressAnim, {
+      toValue: progressRatio,
+      duration: motion.progressBarMs,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [progressRatio, progressAnim]);
+
   const requiredPhotoSteps = experiment.steps.filter((s) => s.photoRequired);
   const completedPhotoCheckpoints = requiredPhotoSteps.filter(
     (s) => s.photos.length > 0
@@ -297,6 +233,7 @@ export function ExperimentRunScreen({
   };
 
   const handleStartEditStep = (step: ExperimentStep) => {
+    configureSmoothLayoutTransition();
     setEditingStep({
       stepId: step.id,
       title: step.title,
@@ -354,7 +291,19 @@ export function ExperimentRunScreen({
     if (!ok) return;
 
     const remaining = experiment.steps.filter((s) => s.id !== step.id);
-    commitSteps(remaining);
+    const updatedExperiment: Experiment = {
+      ...experiment,
+      updatedAt: new Date().toISOString(),
+      steps: renumberSteps(remaining),
+    };
+    onUpdateExperiment(updatedExperiment);
+    const removedPhotoUris = step.photos.map((p) => p.uri);
+    if (removedPhotoUris.length > 0) {
+      const nextAll = allExperiments.map((e) =>
+        e.id === experiment.id ? updatedExperiment : e
+      );
+      void deletePhotoFilesIfUnreferenced(removedPhotoUris, nextAll);
+    }
     if (expandedStepId === step.id) {
       setExpandedStepId(remaining[0]?.id ?? null);
     }
@@ -364,6 +313,7 @@ export function ExperimentRunScreen({
   };
 
   const handleOpenAddStep = (afterStepId: string | null) => {
+    configureSmoothLayoutTransition();
     setInsertAfterStepId(afterStepId);
     setNewStepTitle('');
     setNewStepInstruction('');
@@ -432,74 +382,117 @@ export function ExperimentRunScreen({
         }
       }
 
-      const pickerOptions: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ['images'],
-        quality: 0.45,
-        base64: true,
-        allowsEditing: false,
-      };
-
       const result =
         source === 'camera' && Platform.OS !== 'web'
-          ? await ImagePicker.launchCameraAsync(pickerOptions)
-          : await ImagePicker.launchImageLibraryAsync(pickerOptions);
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 1,
+              base64: false,
+              allowsEditing: false,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 1,
+              base64: Platform.OS === 'web',
+              allowsEditing: false,
+              allowsMultipleSelection: true,
+              orderedSelection: true,
+              selectionLimit: 10,
+            });
 
-      if (result.canceled || !result.assets?.[0]) {
+      if (result.canceled || !result.assets || result.assets.length === 0) {
         return;
       }
 
-      const asset = result.assets[0];
+      const pickedAssets = result.assets.filter((a) => Boolean(a.uri));
+      if (pickedAssets.length === 0) {
+        return;
+      }
+
       const draftNote = (noteDrafts[step.id] || '').trim();
+      const total = pickedAssets.length;
 
       setBusyStepId(step.id);
-      setBusyMessage('正在绑定照片并由 AI 生成规范图注...');
 
-      const persistedUri = await persistPickedPhoto(
-        asset.uri,
-        asset.base64,
-        asset.mimeType
-      );
+      let workingSteps = experiment.steps;
+      let workingStep = step;
+      let draftNoteSaved = false;
+      const fallbackReasons: string[] = [];
 
-      const captionResult = await generatePhotoCaption(
-        experiment,
-        step,
-        draftNote,
-        asset.base64 ?? undefined,
-        asset.mimeType ?? 'image/jpeg',
-        settings
-      );
+      for (let i = 0; i < total; i += 1) {
+        const asset = pickedAssets[i];
+        setBusyMessage(
+          total > 1
+            ? `正在处理第 ${i + 1}/${total} 张照片并生成 AI 图注...`
+            : '正在绑定照片并由 AI 生成规范图注...'
+        );
 
-      const now = new Date().toISOString();
-      const newPhoto: StepPhoto = {
-        id: createId('photo'),
-        uri: persistedUri,
-        createdAt: now,
-        userNote: draftNote || undefined,
-        caption: captionResult.caption,
-        captionSource: captionResult.source,
-      };
+        const processed = await processAndPersistPhoto(asset.uri, {
+          fallbackBase64: asset.base64,
+          mimeType: asset.mimeType,
+          width: asset.width,
+          height: asset.height,
+          needBase64: true,
+        });
 
-      const nextSteps = experiment.steps.map((s) => {
-        if (s.id !== step.id) return s;
-        const nextRawNotes = draftNote
-          ? [...s.rawNotes, { id: createId('note'), rawText: draftNote, createdAt: now }]
-          : s.rawNotes;
-        return {
-          ...s,
-          rawNotes: nextRawNotes,
-          photos: [...s.photos, newPhoto],
-          aiRefinedDescription:
-            captionResult.refinedStepNote || s.aiRefinedDescription,
+        const captionResult = await generatePhotoCaption(
+          { ...experiment, steps: workingSteps },
+          workingStep,
+          draftNote,
+          processed.base64,
+          processed.mimeType,
+          settings
+        );
+
+        const now = new Date().toISOString();
+        const newPhoto: StepPhoto = {
+          id: createId('photo'),
+          uri: processed.uri,
+          createdAt: now,
+          userNote: draftNote || undefined,
+          caption: captionResult.caption,
+          captionSource: captionResult.source,
         };
-      });
 
-      commitSteps(nextSteps);
+        const shouldAppendNote = Boolean(draftNote && !draftNoteSaved);
+        if (shouldAppendNote) {
+          draftNoteSaved = true;
+        }
+
+        workingSteps = workingSteps.map((s) => {
+          if (s.id !== step.id) return s;
+          const nextRawNotes = shouldAppendNote
+            ? [...s.rawNotes, { id: createId('note'), rawText: draftNote, createdAt: now }]
+            : s.rawNotes;
+          const updated: ExperimentStep = {
+            ...s,
+            rawNotes: nextRawNotes,
+            photos: [...s.photos, newPhoto],
+            aiRefinedDescription:
+              captionResult.refinedStepNote || s.aiRefinedDescription,
+          };
+          workingStep = updated;
+          return updated;
+        });
+
+        commitSteps(workingSteps);
+
+        if (captionResult.fallbackReason) {
+          fallbackReasons.push(captionResult.fallbackReason);
+        }
+      }
+
       if (draftNote) {
         setNoteDrafts((prev) => ({ ...prev, [step.id]: '' }));
       }
 
-      if (captionResult.fallbackReason) {
-        showNotice('图注生成提示', captionResult.fallbackReason);
+      if (fallbackReasons.length > 0) {
+        showNotice(
+          '图注生成提示',
+          fallbackReasons.length === 1
+            ? fallbackReasons[0]
+            : `共 ${total} 张照片已保存，其中 ${fallbackReasons.length} 张触发降级：${fallbackReasons[0]}`
+        );
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -584,12 +577,8 @@ export function ExperimentRunScreen({
               }));
             }
           };
-          recognition.onerror = () => {
-            setListeningStepId(null);
-          };
-          recognition.onend = () => {
-            setListeningStepId(null);
-          };
+          recognition.onerror = () => setListeningStepId(null);
+          recognition.onend = () => setListeningStepId(null);
           speechRef.current = recognition;
           setListeningStepId(stepId);
           recognition.start();
@@ -633,6 +622,7 @@ export function ExperimentRunScreen({
 
   const handleDeletePhoto = (photoId: string) => {
     if (!viewerPhoto) return;
+    const removedUri = viewerPhoto.photo.uri;
     const nextSteps = experiment.steps.map((s) => {
       if (s.id !== viewerPhoto.stepId) return s;
       return {
@@ -640,7 +630,16 @@ export function ExperimentRunScreen({
         photos: s.photos.filter((p) => p.id !== photoId),
       };
     });
-    commitSteps(nextSteps);
+    const updatedExperiment: Experiment = {
+      ...experiment,
+      updatedAt: new Date().toISOString(),
+      steps: renumberSteps(nextSteps),
+    };
+    onUpdateExperiment(updatedExperiment);
+    const nextAll = allExperiments.map((e) =>
+      e.id === experiment.id ? updatedExperiment : e
+    );
+    void deletePhotoFilesIfUnreferenced([removedUri], nextAll);
   };
 
   const handleDiagnosePhoto = async (step: ExperimentStep, photo: StepPhoto) => {
@@ -797,12 +796,8 @@ export function ExperimentRunScreen({
               {reorderMode ? '完成' : '排序'}
             </Text>
           </Pressable>
-          <Pressable
-            style={({ pressed }) => [
-              styles.finishBtn,
-              finishing && styles.disabled,
-              pressed && !finishing && styles.pressed,
-            ]}
+          <ScalePressable
+            style={[styles.finishBtn, finishing && styles.disabled]}
             onPress={handleFinishAndArchive}
             disabled={finishing}
           >
@@ -814,67 +809,31 @@ export function ExperimentRunScreen({
                 <Text style={styles.finishBtnText}>归档</Text>
               </>
             )}
-          </Pressable>
+          </ScalePressable>
         </View>
 
-        {/* P2-1 Sticky Active Timers Bar */}
-        {timers.length > 0 && (
-          <View style={styles.activeTimersBar}>
-            {timers.map((t) => (
-              <View
-                key={t.stepId}
-                style={[
-                  styles.activeTimerRow,
-                  t.finished && styles.activeTimerRowDone,
-                ]}
-              >
-                <Ionicons
-                  name={t.finished ? 'alarm' : 'timer-outline'}
-                  size={16}
-                  color={t.finished ? colors.amber : colors.primaryDark}
-                />
-                <Pressable
-                  style={styles.activeTimerInfo}
-                  onPress={() => setExpandedStepId(t.stepId)}
-                >
-                  <Text style={styles.activeTimerTitle} numberOfLines={1}>
-                    第{t.stepOrder}步 · {t.stepTitle}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.activeTimerClock,
-                      t.finished && { color: colors.amber },
-                    ]}
-                  >
-                    {t.finished
-                      ? '已到点！请及时操作'
-                      : `${formatCountdown(t.remainingSeconds)}${t.paused ? '（已暂停）' : ''}`}
-                  </Text>
-                </Pressable>
-                {!t.finished && (
-                  <Pressable
-                    style={styles.timerCtrlBtn}
-                    onPress={() => togglePauseTimer(t.stepId)}
-                    hitSlop={6}
-                  >
-                    <Ionicons
-                      name={t.paused ? 'play' : 'pause'}
-                      size={14}
-                      color={colors.primaryDark}
-                    />
-                  </Pressable>
-                )}
-                <Pressable
-                  style={styles.timerCtrlBtn}
-                  onPress={() => dismissTimer(t.stepId)}
-                  hitSlop={6}
-                >
-                  <Ionicons name="close" size={14} color={colors.inkSecondary} />
-                </Pressable>
-              </View>
-            ))}
-          </View>
-        )}
+        {/* Smooth Animated Experiment Progress Bar */}
+        <View style={styles.progressTrack}>
+          <Animated.View
+            style={[
+              styles.progressFill,
+              {
+                width: progressAnim.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: ['0%', '100%'],
+                }),
+              },
+            ]}
+          />
+        </View>
+
+        {/* Sticky Active Timers Bar */}
+        <ActiveTimerBar
+          timers={timers}
+          onPressTimer={(t) => setExpandedStepId(t.stepId)}
+          onTogglePause={(stepId) => void togglePauseTimer(stepId)}
+          onDismiss={(stepId) => void dismissTimer(stepId)}
+        />
 
         {/* Step List or Reorder View */}
         <ScrollView
@@ -913,766 +872,82 @@ export function ExperimentRunScreen({
               onDragActiveChange={setDraggingStep}
             />
           ) : (
-            experiment.steps.map((step) => {
-              const isExpanded = expandedStepId === step.id;
-              const isEditingThis = editingStep?.stepId === step.id;
-              const isBusy = busyStepId === step.id;
-              const hasPhoto = step.photos.length > 0;
-
-              return (
-                <View
-                  key={step.id}
-                  style={[
-                    styles.stepCard,
-                    step.completed && styles.stepCardDone,
-                    isExpanded && styles.stepCardExpanded,
-                  ]}
-                >
-                  {/* Step Header Row */}
-                  <View style={styles.stepHeader}>
-                    <Pressable
-                      style={[
-                        styles.checkbox,
-                        step.completed && styles.checkboxChecked,
-                      ]}
-                      onPress={() => toggleStepCompleted(step.id)}
-                      hitSlop={8}
-                    >
-                      {step.completed ? (
-                        <Ionicons name="checkmark" size={16} color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.stepOrderNum}>{step.order}</Text>
-                      )}
-                    </Pressable>
-
-                    <Pressable
-                      style={styles.stepHeaderMain}
-                      onPress={() =>
-                        setExpandedStepId(isExpanded ? null : step.id)
-                      }
-                    >
-                      <Text
-                        style={[
-                          styles.stepTitle,
-                          step.completed && styles.stepTitleDone,
-                        ]}
-                      >
-                        {step.title}
-                      </Text>
-
-                      <View style={styles.badgeRow}>
-                        {step.photoRequired && (
-                          <View
-                            style={[
-                              styles.checkpointBadge,
-                              hasPhoto
-                                ? styles.checkpointDone
-                                : styles.checkpointPending,
-                            ]}
-                          >
-                            <Ionicons
-                              name={hasPhoto ? 'checkmark-circle' : 'camera'}
-                              size={12}
-                              color={hasPhoto ? colors.success : colors.amber}
-                            />
-                            <Text
-                              style={[
-                                styles.checkpointText,
-                                { color: hasPhoto ? colors.success : colors.amber },
-                              ]}
-                            >
-                              {hasPhoto
-                                ? `必拍已留档 (${step.photos.length})`
-                                : '必拍打卡点'}
-                            </Text>
-                          </View>
-                        )}
-                        {!step.photoRequired && hasPhoto && (
-                          <View
-                            style={[styles.checkpointBadge, styles.checkpointDone]}
-                          >
-                            <Ionicons name="images" size={12} color={colors.success} />
-                            <Text
-                              style={[
-                                styles.checkpointText,
-                                { color: colors.success },
-                              ]}
-                            >
-                              已拍 {step.photos.length} 张
-                            </Text>
-                          </View>
-                        )}
-                        {step.rawNotes.length > 0 && (
-                          <View style={styles.noteCountBadge}>
-                            <Text style={styles.noteCountText}>
-                              {step.rawNotes.length} 条记录
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                    </Pressable>
-
-                    <Pressable
-                      onPress={() =>
-                        setExpandedStepId(isExpanded ? null : step.id)
-                      }
-                      hitSlop={10}
-                    >
-                      <Ionicons
-                        name={isExpanded ? 'chevron-up' : 'chevron-down'}
-                        size={20}
-                        color={colors.inkMuted}
-                      />
-                    </Pressable>
-                  </View>
-
-                  {/* Expanded Bench Action Area */}
-                  {isExpanded && (
-                    <View style={styles.stepBody}>
-                      {/* Step Edit / Insert / Delete Toolbar */}
-                      <View style={styles.stepManageBar}>
-                        <Pressable
-                          style={styles.manageChip}
-                          onPress={() =>
-                            isEditingThis
-                              ? setEditingStep(null)
-                              : handleStartEditStep(step)
-                          }
-                        >
-                          <Ionicons
-                            name="create-outline"
-                            size={14}
-                            color={colors.primaryDark}
-                          />
-                          <Text style={styles.manageChipText}>
-                            {isEditingThis ? '取消编辑' : '修改步骤'}
-                          </Text>
-                        </Pressable>
-
-                        <Pressable
-                          style={styles.manageChip}
-                          onPress={() => handleOpenAddStep(step.id)}
-                        >
-                          <Ionicons
-                            name="add-outline"
-                            size={15}
-                            color={colors.primaryDark}
-                          />
-                          <Text style={styles.manageChipText}>下方插入</Text>
-                        </Pressable>
-
-                        <Pressable
-                          style={[styles.manageChip, styles.manageDeleteChip]}
-                          onPress={() => handleDeleteStep(step)}
-                        >
-                          <Ionicons
-                            name="trash-outline"
-                            size={14}
-                            color={colors.danger}
-                          />
-                          <Text
-                            style={[styles.manageChipText, { color: colors.danger }]}
-                          >
-                            删除此步
-                          </Text>
-                        </Pressable>
-                      </View>
-
-                      {/* Inline Step Editor */}
-                      {isEditingThis && editingStep ? (
-                        <View style={styles.inlineEditorCard}>
-                          <Text style={styles.editorLabel}>步骤标题</Text>
-                          <TextInput
-                            style={styles.editorInput}
-                            value={editingStep.title}
-                            onChangeText={(val) =>
-                              setEditingStep({ ...editingStep, title: val })
-                            }
-                            placeholder="步骤短标题"
-                            placeholderTextColor={colors.inkMuted}
-                          />
-
-                          <Text style={styles.editorLabel}>具体操作说明</Text>
-                          <TextInput
-                            style={[styles.editorInput, styles.editorMulti]}
-                            value={editingStep.instruction}
-                            onChangeText={(val) =>
-                              setEditingStep({ ...editingStep, instruction: val })
-                            }
-                            placeholder="修改成实验室真实操作流程..."
-                            placeholderTextColor={colors.inkMuted}
-                            multiline
-                          />
-
-                          <Text style={styles.editorLabel}>防坑提醒（选填）</Text>
-                          <TextInput
-                            style={styles.editorInput}
-                            value={editingStep.caution}
-                            onChangeText={(val) =>
-                              setEditingStep({ ...editingStep, caution: val })
-                            }
-                            placeholder="如：切记先拔梳子再吹孔"
-                            placeholderTextColor={colors.inkMuted}
-                          />
-
-                          <Pressable
-                            style={styles.toggleRow}
-                            onPress={() =>
-                              setEditingStep({
-                                ...editingStep,
-                                photoRequired: !editingStep.photoRequired,
-                              })
-                            }
-                          >
-                            <Ionicons
-                              name={
-                                editingStep.photoRequired
-                                  ? 'checkbox'
-                                  : 'square-outline'
-                              }
-                              size={18}
-                              color={colors.primary}
-                            />
-                            <Text style={styles.toggleRowText}>
-                              标记为「必拍照片打卡点」
-                            </Text>
-                          </Pressable>
-
-                          {editingStep.photoRequired && (
-                            <TextInput
-                              style={styles.editorInput}
-                              value={editingStep.photoPrompt}
-                              onChangeText={(val) =>
-                                setEditingStep({ ...editingStep, photoPrompt: val })
-                              }
-                              placeholder="拍照指引（如：拍下泳道顺序和蛋白胶全图）"
-                              placeholderTextColor={colors.inkMuted}
-                            />
-                          )}
-
-                          <View style={styles.addStepActions}>
-                            <Pressable
-                              style={styles.cancelSmallBtn}
-                              onPress={() => setEditingStep(null)}
-                            >
-                              <Text style={styles.cancelSmallBtnText}>取消</Text>
-                            </Pressable>
-                            <Pressable
-                              style={styles.confirmSmallBtn}
-                              onPress={handleSaveStepEdit}
-                            >
-                              <Text style={styles.confirmSmallBtnText}>保存修改</Text>
-                            </Pressable>
-                          </View>
-                        </View>
-                      ) : (
-                        <>
-                          <Text style={styles.instructionText}>
-                            {step.instruction}
-                          </Text>
-
-                          {step.caution ? (
-                            <View style={styles.cautionBox}>
-                              <Ionicons
-                                name="alert-circle-outline"
-                                size={15}
-                                color={colors.amber}
-                              />
-                              <Text style={styles.cautionText}>
-                                新手防坑：{step.caution}
-                              </Text>
-                            </View>
-                          ) : null}
-
-                          {step.photoRequired && step.photoPrompt ? (
-                            <View style={styles.photoGuideBox}>
-                              <Ionicons
-                                name="camera-outline"
-                                size={16}
-                                color={colors.primaryDark}
-                              />
-                              <Text style={styles.photoGuideText}>
-                                拍照指引：{step.photoPrompt}
-                              </Text>
-                            </View>
-                          ) : null}
-
-                          {/* P2-1 Step Embedded Countdown Timer */}
-                          {(() => {
-                            const detectedSec = detectStepDurationSeconds(step);
-                            const runningTimer = timers.find(
-                              (t) => t.stepId === step.id
-                            );
-                            const customDraft = customMinInputs[step.id] ?? '';
-
-                            return (
-                              <View style={styles.stepTimerCard}>
-                                <View style={styles.stepTimerTop}>
-                                  <View style={styles.stepTimerLabelRow}>
-                                    <Ionicons
-                                      name="timer-outline"
-                                      size={15}
-                                      color={colors.primaryDark}
-                                    />
-                                    <Text style={styles.stepTimerLabel}>
-                                      步骤快捷倒计时
-                                    </Text>
-                                  </View>
-                                  {runningTimer ? (
-                                    <Text
-                                      style={[
-                                        styles.stepTimerLive,
-                                        runningTimer.finished && {
-                                          color: colors.amber,
-                                        },
-                                      ]}
-                                    >
-                                      {runningTimer.finished
-                                        ? '⏰ 已到点'
-                                        : formatCountdown(
-                                            runningTimer.remainingSeconds
-                                          )}
-                                    </Text>
-                                  ) : detectedSec ? (
-                                    <Pressable
-                                      style={styles.detectedTimerBtn}
-                                      onPress={() =>
-                                        startStepTimer(step, detectedSec)
-                                      }
-                                    >
-                                      <Ionicons
-                                        name="play"
-                                        size={12}
-                                        color="#FFFFFF"
-                                      />
-                                      <Text style={styles.detectedTimerText}>
-                                        启动 {formatDurationLabel(detectedSec)}
-                                      </Text>
-                                    </Pressable>
-                                  ) : null}
-                                </View>
-
-                                <View style={styles.timerQuickRow}>
-                                  {[5, 10, 15, 30].map((m) => (
-                                    <Pressable
-                                      key={m}
-                                      style={styles.timerQuickChip}
-                                      onPress={() =>
-                                        startStepTimer(step, m * 60)
-                                      }
-                                    >
-                                      <Text style={styles.timerQuickText}>
-                                        {m}分
-                                      </Text>
-                                    </Pressable>
-                                  ))}
-                                  <TextInput
-                                    style={styles.customMinInput}
-                                    value={customDraft}
-                                    onChangeText={(val) =>
-                                      setCustomMinInputs((prev) => ({
-                                        ...prev,
-                                        [step.id]: val.replace(/[^\d.]/g, ''),
-                                      }))
-                                    }
-                                    placeholder="自定义分"
-                                    placeholderTextColor={colors.inkMuted}
-                                    keyboardType="decimal-pad"
-                                  />
-                                  <Pressable
-                                    style={styles.customStartBtn}
-                                    onPress={() => {
-                                      const mins =
-                                        Number.parseFloat(customDraft);
-                                      if (Number.isFinite(mins) && mins > 0) {
-                                        startStepTimer(
-                                          step,
-                                          Math.round(mins * 60)
-                                        );
-                                        setCustomMinInputs((prev) => ({
-                                          ...prev,
-                                          [step.id]: '',
-                                        }));
-                                      }
-                                    }}
-                                  >
-                                    <Text style={styles.customStartText}>
-                                      计时
-                                    </Text>
-                                  </Pressable>
-                                </View>
-                              </View>
-                            );
-                          })()}
-                        </>
-                      )}
-
-                      {/* Quick Fragment / Voice Note Input */}
-                      <View style={styles.inputSection}>
-                        <View style={styles.inputLabelRow}>
-                          <Text style={styles.inputLabel}>台前碎字 / 语音备注</Text>
-                          <Pressable
-                            style={[
-                              styles.voiceBtn,
-                              listeningStepId === step.id && styles.voiceBtnActive,
-                            ]}
-                            onPress={() => handleVoiceInput(step.id)}
-                          >
-                            <Ionicons
-                              name={
-                                listeningStepId === step.id ? 'mic' : 'mic-outline'
-                              }
-                              size={14}
-                              color={
-                                listeningStepId === step.id
-                                  ? '#FFFFFF'
-                                  : colors.primary
-                              }
-                            />
-                            <Text
-                              style={[
-                                styles.voiceBtnText,
-                                listeningStepId === step.id && { color: '#FFFFFF' },
-                              ]}
-                            >
-                              {listeningStepId === step.id ? '正在听写...' : '语音速记'}
-                            </Text>
-                          </Pressable>
-                        </View>
-
-                        <TextInput
-                          ref={(ref) => {
-                            inputRefs.current[step.id] = ref;
-                          }}
-                          style={styles.noteInput}
-                          placeholder="随手写几个词就行，例如：1泳道marker 2-5野生型 120V 40min..."
-                          placeholderTextColor={colors.inkMuted}
-                          value={noteDrafts[step.id] || ''}
-                          onChangeText={(val) =>
-                            setNoteDrafts((prev) => ({ ...prev, [step.id]: val }))
-                          }
-                          multiline
-                        />
-
-                        <ScrollView
-                          horizontal
-                          showsHorizontalScrollIndicator={false}
-                          contentContainerStyle={styles.quickChipRow}
-                        >
-                          {QUICK_FRAGMENT_CHIPS.map((tag) => (
-                            <Pressable
-                              key={tag}
-                              style={styles.quickChip}
-                              onPress={() =>
-                                setNoteDrafts((prev) => ({
-                                  ...prev,
-                                  [step.id]: prev[step.id]
-                                    ? `${prev[step.id]}，${tag}`
-                                    : tag,
-                                }))
-                              }
-                            >
-                              <Text style={styles.quickChipText}>+ {tag}</Text>
-                            </Pressable>
-                          ))}
-                        </ScrollView>
-
-                        <View style={styles.actionRow}>
-                          <Pressable
-                            style={({ pressed }) => [
-                              styles.actionBtn,
-                              styles.cameraBtn,
-                              pressed && styles.pressed,
-                            ]}
-                            onPress={() => handleCapturePhoto(step, 'camera')}
-                            disabled={isBusy}
-                          >
-                            <Ionicons name="camera" size={17} color="#FFFFFF" />
-                            <Text style={styles.cameraBtnText}>拍照留档</Text>
-                          </Pressable>
-
-                          <Pressable
-                            style={({ pressed }) => [
-                              styles.actionBtn,
-                              styles.secondaryActionBtn,
-                              pressed && styles.pressed,
-                            ]}
-                            onPress={() => handleCapturePhoto(step, 'library')}
-                            disabled={isBusy}
-                          >
-                            <Ionicons
-                              name="image-outline"
-                              size={17}
-                              color={colors.primaryDark}
-                            />
-                            <Text style={styles.secondaryActionText}>相册选图</Text>
-                          </Pressable>
-
-                          <Pressable
-                            style={({ pressed }) => [
-                              styles.actionBtn,
-                              styles.polishBtn,
-                              pressed && styles.pressed,
-                            ]}
-                            onPress={() => handleSaveAndPolishNote(step)}
-                            disabled={isBusy}
-                          >
-                            <Ionicons
-                              name="sparkles-outline"
-                              size={16}
-                              color={colors.primaryDark}
-                            />
-                            <Text style={styles.polishBtnText}>保存润色</Text>
-                          </Pressable>
-                        </View>
-                      </View>
-
-                      {isBusy && (
-                        <View style={styles.busyBanner}>
-                          <ActivityIndicator size="small" color={colors.primary} />
-                          <Text style={styles.busyText}>{busyMessage}</Text>
-                        </View>
-                      )}
-
-                      {step.aiRefinedDescription ? (
-                        <View style={styles.refinedBox}>
-                          <View style={styles.refinedHeader}>
-                            <Ionicons
-                              name="sparkles"
-                              size={14}
-                              color={colors.primary}
-                            />
-                            <Text style={styles.refinedLabel}>AI 补全的规范记录</Text>
-                          </View>
-                          <Text style={styles.refinedText}>
-                            {step.aiRefinedDescription}
-                          </Text>
-                        </View>
-                      ) : null}
-
-                      {step.rawNotes.length > 0 && (
-                        <View style={styles.rawLogBox}>
-                          <Text style={styles.rawLogTitle}>原始碎字留痕</Text>
-                          {step.rawNotes.map((entry) => (
-                            <Text key={entry.id} style={styles.rawLogItem}>
-                              • [{formatShortTime(entry.createdAt)}] {entry.rawText}
-                            </Text>
-                          ))}
-                        </View>
-                      )}
-
-                      {step.photos.length > 0 && (
-                        <View style={styles.photoList}>
-                          <Text style={styles.photoListTitle}>
-                            已绑定到本步骤的照片（点图放大 / 质检排错）
-                          </Text>
-                          {step.photos.map((photo, idx) => {
-                            const diag = photo.diagnosis;
-                            const diagUi = diag ? diagnosisMeta(diag.assessment) : null;
-                            const isDiagBusy = diagnosingPhotoId === photo.id;
-
-                            return (
-                              <View key={photo.id} style={styles.photoItemWrap}>
-                                <Pressable
-                                  style={({ pressed }) => [
-                                    styles.photoItemCard,
-                                    pressed && styles.pressed,
-                                  ]}
-                                  onPress={() =>
-                                    setViewerPhoto({
-                                      stepId: step.id,
-                                      stepTitle: `第 ${step.order} 步 · ${step.title}`,
-                                      photo,
-                                    })
-                                  }
-                                >
-                                  <Image
-                                    source={{ uri: photo.uri }}
-                                    style={styles.photoThumb}
-                                  />
-                                  <View style={styles.photoMeta}>
-                                    <View style={styles.photoMetaTop}>
-                                      <Text style={styles.photoIndex}>
-                                        照片 {idx + 1}
-                                      </Text>
-                                      <Text style={styles.photoSourceBadge}>
-                                        {captionSourceLabel(photo.captionSource)}
-                                      </Text>
-                                    </View>
-                                    <Text style={styles.photoCaption} numberOfLines={3}>
-                                      {photo.caption}
-                                    </Text>
-                                  </View>
-                                </Pressable>
-
-                                {/* P1-2 Inline Diagnosis Summary + Trigger */}
-                                <View style={styles.photoDiagBar}>
-                                  {diag && diagUi ? (
-                                    <Pressable
-                                      style={[
-                                        styles.inlineDiagPill,
-                                        {
-                                          backgroundColor: diagUi.bg,
-                                          borderColor: diagUi.border,
-                                        },
-                                      ]}
-                                      onPress={() =>
-                                        setViewerPhoto({
-                                          stepId: step.id,
-                                          stepTitle: `第 ${step.order} 步 · ${step.title}`,
-                                          photo,
-                                        })
-                                      }
-                                    >
-                                      <Ionicons
-                                        name={diagUi.icon}
-                                        size={14}
-                                        color={diagUi.color}
-                                      />
-                                      <Text
-                                        style={[
-                                          styles.inlineDiagText,
-                                          { color: diagUi.color },
-                                        ]}
-                                        numberOfLines={2}
-                                      >
-                                        {diagUi.label}：{diag.summary}
-                                      </Text>
-                                    </Pressable>
-                                  ) : (
-                                    <Text style={styles.diagPromptHint}>
-                                      看不出胶图/结果是否正常？
-                                    </Text>
-                                  )}
-
-                                  <Pressable
-                                    style={[
-                                      styles.runDiagMiniBtn,
-                                      isDiagBusy && styles.disabled,
-                                    ]}
-                                    onPress={() => handleDiagnosePhoto(step, photo)}
-                                    disabled={isDiagBusy}
-                                  >
-                                    {isDiagBusy ? (
-                                      <ActivityIndicator
-                                        size="small"
-                                        color={colors.primaryDark}
-                                      />
-                                    ) : (
-                                      <>
-                                        <Ionicons
-                                          name="medkit-outline"
-                                          size={13}
-                                          color={colors.primaryDark}
-                                        />
-                                        <Text style={styles.runDiagMiniText}>
-                                          {diag ? '重查' : 'AI 质检排错'}
-                                        </Text>
-                                      </>
-                                    )}
-                                  </Pressable>
-                                </View>
-                              </View>
-                            );
-                          })}
-                        </View>
-                      )}
-
-                      <Pressable
-                        style={[
-                          styles.stepDoneToggleBtn,
-                          step.completed && styles.stepDoneToggleBtnActive,
-                        ]}
-                        onPress={() => toggleStepCompleted(step.id)}
-                      >
-                        <Ionicons
-                          name={
-                            step.completed
-                              ? 'checkmark-circle'
-                              : 'checkmark-circle-outline'
-                          }
-                          size={18}
-                          color={
-                            step.completed ? colors.success : colors.inkSecondary
-                          }
-                        />
-                        <Text
-                          style={[
-                            styles.stepDoneToggleText,
-                            step.completed && { color: colors.success },
-                          ]}
-                        >
-                          {step.completed
-                            ? '本步骤已完成（点此取消）'
-                            : '标记本步骤已完成'}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  )}
-                </View>
-              );
-            })
+            experiment.steps.map((step) => (
+              <ExperimentStepCard
+                key={step.id}
+                step={step}
+                isExpanded={expandedStepId === step.id}
+                isBusy={busyStepId === step.id}
+                busyMessage={busyMessage}
+                isListening={listeningStepId === step.id}
+                diagnosingPhotoId={diagnosingPhotoId}
+                noteDraft={noteDrafts[step.id] || ''}
+                customMinDraft={customMinInputs[step.id] ?? ''}
+                runningTimer={timers.find((t) => t.stepId === step.id)}
+                editingDraft={editingStep}
+                onRegisterInputRef={(ref) => {
+                  inputRefs.current[step.id] = ref;
+                }}
+                onToggleExpand={() => {
+                  configureSmoothLayoutTransition();
+                  setExpandedStepId(expandedStepId === step.id ? null : step.id);
+                }}
+                onToggleCompleted={() => toggleStepCompleted(step.id)}
+                onStartEdit={() => handleStartEditStep(step)}
+                onChangeEditDraft={setEditingStep}
+                onCancelEdit={() => {
+                  configureSmoothLayoutTransition();
+                  setEditingStep(null);
+                }}
+                onSaveEdit={handleSaveStepEdit}
+                onInsertBelow={() => handleOpenAddStep(step.id)}
+                onDeleteStep={() => void handleDeleteStep(step)}
+                onStartTimer={(seconds) => startStepTimer(step, seconds)}
+                onChangeCustomMin={(val) =>
+                  setCustomMinInputs((prev) => ({ ...prev, [step.id]: val }))
+                }
+                onChangeNoteDraft={(val) =>
+                  setNoteDrafts((prev) => ({ ...prev, [step.id]: val }))
+                }
+                onAppendQuickChip={(tag) =>
+                  setNoteDrafts((prev) => ({
+                    ...prev,
+                    [step.id]: prev[step.id] ? `${prev[step.id]}，${tag}` : tag,
+                  }))
+                }
+                onVoiceInput={() => handleVoiceInput(step.id)}
+                onCapturePhoto={(source) => void handleCapturePhoto(step, source)}
+                onSaveAndPolishNote={() => void handleSaveAndPolishNote(step)}
+                onOpenPhoto={(photo) =>
+                  setViewerPhoto({
+                    stepId: step.id,
+                    stepTitle: `第 ${step.order} 步 · ${step.title}`,
+                    photo,
+                  })
+                }
+                onDiagnosePhoto={(photo) => void handleDiagnosePhoto(step, photo)}
+              />
+            ))
           )}
 
           {/* Add / Insert Custom Step Form */}
           {addingStep ? (
-            <View style={styles.addStepBox}>
-              <Text style={styles.inputLabel}>
-                {insertAfterStepId ? '在指定步骤下方插入新步骤' : '新增实验步骤'}
-              </Text>
-              <TextInput
-                style={styles.editorInput}
-                placeholder="步骤标题（如：超声破碎离心收上清）"
-                placeholderTextColor={colors.inkMuted}
-                value={newStepTitle}
-                onChangeText={setNewStepTitle}
-              />
-              <TextInput
-                style={[styles.editorInput, styles.editorMulti]}
-                placeholder="操作说明（选填，可留空）"
-                placeholderTextColor={colors.inkMuted}
-                value={newStepInstruction}
-                onChangeText={setNewStepInstruction}
-                multiline
-              />
-              <Pressable
-                style={styles.toggleRow}
-                onPress={() => setNewStepPhotoRequired((v) => !v)}
-              >
-                <Ionicons
-                  name={newStepPhotoRequired ? 'checkbox' : 'square-outline'}
-                  size={18}
-                  color={colors.primary}
-                />
-                <Text style={styles.toggleRowText}>设为「必拍照片打卡点」</Text>
-              </Pressable>
-              {newStepPhotoRequired && (
-                <TextInput
-                  style={styles.editorInput}
-                  placeholder="拍照指引（选填）"
-                  placeholderTextColor={colors.inkMuted}
-                  value={newStepPhotoPrompt}
-                  onChangeText={setNewStepPhotoPrompt}
-                />
-              )}
-              <View style={styles.addStepActions}>
-                <Pressable
-                  style={styles.cancelSmallBtn}
-                  onPress={() => {
-                    setAddingStep(false);
-                    setInsertAfterStepId(null);
-                  }}
-                >
-                  <Text style={styles.cancelSmallBtnText}>取消</Text>
-                </Pressable>
-                <Pressable
-                  style={styles.confirmSmallBtn}
-                  onPress={handleConfirmAddStep}
-                >
-                  <Text style={styles.confirmSmallBtnText}>确认添加</Text>
-                </Pressable>
-              </View>
-            </View>
+            <AddStepFormCard
+              isInsert={Boolean(insertAfterStepId)}
+              title={newStepTitle}
+              instruction={newStepInstruction}
+              photoRequired={newStepPhotoRequired}
+              photoPrompt={newStepPhotoPrompt}
+              onChangeTitle={setNewStepTitle}
+              onChangeInstruction={setNewStepInstruction}
+              onTogglePhotoRequired={() => setNewStepPhotoRequired((v) => !v)}
+              onChangePhotoPrompt={setNewStepPhotoPrompt}
+              onCancel={() => {
+                setAddingStep(false);
+                setInsertAfterStepId(null);
+              }}
+              onConfirm={handleConfirmAddStep}
+            />
           ) : (
             <Pressable
               style={styles.addStepTrigger}
@@ -1777,146 +1052,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: radii.md,
   },
-  calcHeaderBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: radii.md,
-    backgroundColor: colors.primarySoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  activeTimersBar: {
-    backgroundColor: '#EBF7F4',
-    borderBottomWidth: 1,
-    borderBottomColor: '#C5E6E0',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    gap: 6,
-  },
-  activeTimerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.surface,
-    borderRadius: radii.md,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderWidth: 1,
-    borderColor: '#C5E6E0',
-  },
-  activeTimerRowDone: {
-    backgroundColor: colors.amberSoft,
-    borderColor: colors.amberBorder,
-  },
-  activeTimerInfo: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  activeTimerTitle: {
-    flex: 1,
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  activeTimerClock: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: colors.primaryDark,
-  },
-  timerCtrlBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: colors.surfaceMuted,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  stepTimerCard: {
-    backgroundColor: colors.bg,
-    borderRadius: radii.md,
-    padding: spacing.sm + 2,
-    borderWidth: 1,
-    borderColor: colors.border,
-    gap: 8,
-  },
-  stepTimerTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  stepTimerLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  stepTimerLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  stepTimerLive: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: colors.primaryDark,
-  },
-  detectedTimerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.primary,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-  },
-  detectedTimerText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  timerQuickRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  timerQuickChip: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: radii.sm,
-  },
-  timerQuickText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.inkSecondary,
-  },
-  customMinInput: {
-    flex: 1,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radii.sm,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    fontSize: 12,
-    color: colors.ink,
-  },
-  customStartBtn: {
-    backgroundColor: colors.primarySoft,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radii.sm,
-  },
-  customStartText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
   reorderToggleBtnActive: {
     backgroundColor: colors.primaryDark,
   },
@@ -1924,6 +1059,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: colors.primaryDark,
+  },
+  calcHeaderBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.md,
+    backgroundColor: colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   finishBtn: {
     flexDirection: 'row',
@@ -1938,6 +1081,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
+  },
+  progressTrack: {
+    height: 3,
+    backgroundColor: colors.surfaceMuted,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: 3,
+    backgroundColor: colors.primary,
   },
   scrollContent: {
     padding: spacing.lg,
@@ -1993,455 +1145,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: colors.ink,
   },
-  stepCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
-  stepCardExpanded: {
-    borderColor: colors.primary,
-  },
-  stepCardDone: {
-    backgroundColor: '#FAFDFB',
-  },
-  stepHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: spacing.md,
-    gap: spacing.sm + 2,
-  },
-  checkbox: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-  },
-  checkboxChecked: {
-    backgroundColor: colors.success,
-    borderColor: colors.success,
-  },
-  stepOrderNum: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.primary,
-  },
-  stepHeaderMain: {
-    flex: 1,
-    gap: 4,
-  },
-  stepTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  stepTitleDone: {
-    color: colors.inkSecondary,
-    textDecorationLine: 'line-through',
-  },
-  badgeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  checkpointBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-  },
-  checkpointPending: {
-    backgroundColor: colors.amberSoft,
-    borderColor: colors.amberBorder,
-  },
-  checkpointDone: {
-    backgroundColor: colors.successSoft,
-    borderColor: colors.successBorder,
-  },
-  checkpointText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  noteCountBadge: {
-    backgroundColor: colors.surfaceMuted,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radii.pill,
-  },
-  noteCountText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.inkSecondary,
-  },
-  stepBody: {
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.sm + 2,
-    gap: spacing.md,
-  },
-  stepManageBar: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  manageChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.surfaceMuted,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radii.pill,
-  },
-  manageDeleteChip: {
-    backgroundColor: colors.dangerSoft,
-    marginLeft: 'auto',
-  },
-  manageChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.primaryDark,
-  },
-  inlineEditorCard: {
-    backgroundColor: colors.bg,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    gap: spacing.sm,
-  },
-  editorLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  editorInput: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radii.sm,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 9,
-    fontSize: 14,
-    color: colors.ink,
-  },
-  editorMulti: {
-    minHeight: 62,
-    textAlignVertical: 'top',
-  },
-  instructionText: {
-    fontSize: 14,
-    lineHeight: 21,
-    color: colors.ink,
-  },
-  cautionBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 6,
-    backgroundColor: colors.amberSoft,
-    borderRadius: radii.sm,
-    padding: spacing.sm + 2,
-    borderWidth: 1,
-    borderColor: colors.amberBorder,
-  },
-  cautionText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 18,
-    color: '#8C4D04',
-  },
-  photoGuideBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 6,
-    backgroundColor: colors.primarySoft,
-    borderRadius: radii.sm,
-    padding: spacing.sm + 2,
-  },
-  photoGuideText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 18,
-    fontWeight: '600',
-    color: colors.primaryDark,
-  },
-  inputSection: {
-    gap: spacing.sm,
-  },
-  inputLabelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  inputLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  voiceBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: colors.primarySoft,
-  },
-  voiceBtnActive: {
-    backgroundColor: colors.danger,
-  },
-  voiceBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.primary,
-  },
-  noteInput: {
-    backgroundColor: colors.bg,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 10,
-    minHeight: 64,
-    fontSize: 14,
-    color: colors.ink,
-    textAlignVertical: 'top',
-  },
-  quickChipRow: {
-    gap: 6,
-  },
-  quickChip: {
-    backgroundColor: colors.surfaceMuted,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-  },
-  quickChipText: {
-    fontSize: 12,
-    color: colors.inkSecondary,
-    fontWeight: '600',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  actionBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingVertical: 12,
-    borderRadius: radii.md,
-  },
-  cameraBtn: {
-    backgroundColor: colors.primary,
-  },
-  cameraBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-  secondaryActionBtn: {
-    backgroundColor: colors.primarySoft,
-    borderWidth: 1,
-    borderColor: '#C5E6E0',
-  },
-  secondaryActionText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
-  polishBtn: {
-    backgroundColor: colors.surfaceMuted,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  polishBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  busyBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: colors.primarySoft,
-    padding: spacing.sm + 2,
-    borderRadius: radii.sm,
-  },
-  busyText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.primaryDark,
-  },
-  refinedBox: {
-    backgroundColor: colors.bg,
-    borderRadius: radii.md,
-    padding: spacing.md,
-    borderLeftWidth: 3,
-    borderLeftColor: colors.primary,
-    gap: 4,
-  },
-  refinedHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  refinedLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
-  refinedText: {
-    fontSize: 13,
-    lineHeight: 20,
-    color: colors.ink,
-  },
-  rawLogBox: {
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: radii.sm,
-    padding: spacing.sm + 2,
-    gap: 4,
-  },
-  rawLogTitle: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.inkMuted,
-  },
-  rawLogItem: {
-    fontSize: 12,
-    lineHeight: 18,
-    color: colors.inkSecondary,
-  },
-  photoList: {
-    gap: 8,
-  },
-  photoListTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.inkSecondary,
-  },
-  photoItemWrap: {
-    backgroundColor: colors.bg,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: 'hidden',
-  },
-  photoItemCard: {
-    flexDirection: 'row',
-    gap: spacing.sm + 2,
-    padding: spacing.sm,
-  },
-  photoDiagBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 7,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  inlineDiagPill: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: radii.sm,
-    borderWidth: 1,
-  },
-  inlineDiagText: {
-    flex: 1,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: '700',
-  },
-  diagPromptHint: {
-    flex: 1,
-    fontSize: 11,
-    color: colors.inkMuted,
-  },
-  runDiagMiniBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: colors.primarySoft,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radii.pill,
-  },
-  runDiagMiniText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.primaryDark,
-  },
-  photoThumb: {
-    width: 74,
-    height: 74,
-    borderRadius: radii.sm,
-    backgroundColor: '#0F1A1D',
-  },
-  photoMeta: {
-    flex: 1,
-    gap: 4,
-    justifyContent: 'center',
-  },
-  photoMetaTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  photoIndex: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  photoSourceBadge: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: colors.primary,
-    backgroundColor: colors.primarySoft,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: radii.pill,
-  },
-  photoCaption: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.inkSecondary,
-  },
-  stepDoneToggleBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
-    borderRadius: radii.md,
-    backgroundColor: colors.surfaceMuted,
-  },
-  stepDoneToggleBtnActive: {
-    backgroundColor: colors.successSoft,
-  },
-  stepDoneToggleText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.inkSecondary,
-  },
   addStepTrigger: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2474,50 +1177,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.danger,
-  },
-  addStepBox: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    gap: spacing.sm,
-  },
-  toggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  toggleRowText: {
-    fontSize: 13,
-    color: colors.ink,
-  },
-  addStepActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 8,
-  },
-  cancelSmallBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: radii.sm,
-    backgroundColor: colors.surfaceMuted,
-  },
-  cancelSmallBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.inkSecondary,
-  },
-  confirmSmallBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: radii.sm,
-    backgroundColor: colors.primary,
-  },
-  confirmSmallBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FFFFFF',
   },
   disabled: {
     opacity: 0.6,

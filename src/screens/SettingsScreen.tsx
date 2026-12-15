@@ -13,14 +13,28 @@ import {
   View,
 } from 'react-native';
 
+import appConfig from '../../app.json';
+import { CollapsibleSection } from '../components/settings/CollapsibleSection';
+import { DataAndStorageCards } from '../components/settings/DataAndStorageCards';
 import { testAIConnection } from '../services/aiClient';
+import { RestoredBackupPayload } from '../services/backupService';
 import { colors, radii, spacing } from '../theme/colors';
-import { AISettings, DEFAULT_AI_SETTINGS } from '../types/lab';
+import {
+  AISettings,
+  DEFAULT_AI_SETTINGS,
+  Experiment,
+  LabProject,
+  PersonalSop,
+} from '../types/lab';
 import { showNotice } from '../utils/confirm';
 
 interface SettingsScreenProps {
   settings: AISettings;
+  projects: LabProject[];
+  sops: PersonalSop[];
+  experiments: Experiment[];
   onSaveSettings: (next: AISettings) => Promise<void>;
+  onRestoreBackup: (payload: RestoredBackupPayload) => Promise<void>;
 }
 
 const PRESETS = [
@@ -38,9 +52,15 @@ const PRESETS = [
   },
 ];
 
+type SectionKey = 'ai' | 'backup' | 'storage';
+
 export function SettingsScreen({
   settings,
+  projects,
+  sops,
+  experiments,
   onSaveSettings,
+  onRestoreBackup,
 }: SettingsScreenProps) {
   const [draft, setDraft] = useState<AISettings>(settings);
   const [showKey, setShowKey] = useState(false);
@@ -50,6 +70,19 @@ export function SettingsScreen({
     ok: boolean;
     message: string;
   } | null>(null);
+
+  // 默认全部折叠呈条目目录，点哪一项展开哪一项，避免设置页过长
+  const [expandedSections, setExpandedSections] = useState<
+    Record<SectionKey, boolean>
+  >({
+    ai: false,
+    backup: false,
+    storage: false,
+  });
+
+  const toggleSection = (key: SectionKey) => {
+    setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   useEffect(() => {
     setDraft(settings);
@@ -86,6 +119,13 @@ export function SettingsScreen({
     }
   };
 
+  const isRealAIReady = !draft.useMockMode && Boolean(draft.apiKey.trim());
+  const aiSummarySubtitle = draft.useMockMode
+    ? '当前处于本地演示模式 · 点此配置 API Key'
+    : draft.apiKey.trim()
+    ? `模型：${draft.model.trim() || DEFAULT_AI_SETTINGS.model}`
+    : '已关闭演示模式 · 尚未填写 API Key';
+
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -96,19 +136,40 @@ export function SettingsScreen({
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.kicker}>SETTINGS · 本地模型配置</Text>
-        <Text style={styles.heading}>AI 接口与模型设置</Text>
+        <Text style={styles.kicker}>SETTINGS · 设置与数据管理</Text>
+        <Text style={styles.heading}>应用设置</Text>
         <Text style={styles.subtitle}>
-          所有 API Key 均仅保存在你的手机本地安全存储中，不会上传到任何第三方服务器。
+          所有实验数据与 API Key 均仅保存在本机，点击下方条目展开配置。
         </Text>
 
-        {/* Mock Mode Switch */}
-        <View style={styles.card}>
-          <View style={styles.switchRow}>
+        {/* 1. AI Interface & Model Section */}
+        <CollapsibleSection
+          icon="sparkles-outline"
+          title="AI 接口与模型配置"
+          subtitle={aiSummarySubtitle}
+          badgeText={
+            draft.useMockMode
+              ? '演示模式'
+              : isRealAIReady
+              ? '真实 AI'
+              : '待填 Key'
+          }
+          badgeTone={
+            draft.useMockMode
+              ? 'amber'
+              : isRealAIReady
+              ? 'primary'
+              : 'amber'
+          }
+          expanded={expandedSections.ai}
+          onToggle={() => toggleSection('ai')}
+        >
+          {/* Mock Mode Switch */}
+          <View style={styles.switchBox}>
             <View style={styles.switchMeta}>
-              <Text style={styles.cardTitle}>本地演示模式（Mock）</Text>
-              <Text style={styles.cardDesc}>
-                开启时无需 API Key 即可体验完整 P0 流程；填好下方 Key 后关闭此开关即启用真实 AI。
+              <Text style={styles.subTitle}>本地演示模式（Mock）</Text>
+              <Text style={styles.subDesc}>
+                开启时无需 API Key 即可体验完整流程；填好下方 Key 后关闭即启用真实 AI。
               </Text>
             </View>
             <Switch
@@ -118,29 +179,29 @@ export function SettingsScreen({
               thumbColor="#FFFFFF"
             />
           </View>
-        </View>
 
-        {/* Quick Presets */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>快捷预设填入</Text>
-          <View style={styles.presetList}>
-            {PRESETS.map((preset) => (
-              <Pressable
-                key={preset.label}
-                style={({ pressed }) => [styles.presetChip, pressed && styles.pressed]}
-                onPress={() =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    baseUrl: preset.baseUrl,
-                    model: preset.model,
-                    visionModel: preset.visionModel,
-                  }))
-                }
-              >
-                <Ionicons name="flash-outline" size={14} color={colors.primaryDark} />
-                <Text style={styles.presetChipText}>{preset.label}</Text>
-              </Pressable>
-            ))}
+          {/* Quick Presets */}
+          <View style={styles.field}>
+            <Text style={styles.fieldLabel}>快捷预设填入</Text>
+            <View style={styles.presetList}>
+              {PRESETS.map((preset) => (
+                <Pressable
+                  key={preset.label}
+                  style={({ pressed }) => [styles.presetChip, pressed && styles.pressed]}
+                  onPress={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      baseUrl: preset.baseUrl,
+                      model: preset.model,
+                      visionModel: preset.visionModel,
+                    }))
+                  }
+                >
+                  <Ionicons name="flash-outline" size={14} color={colors.primaryDark} />
+                  <Text style={styles.presetChipText}>{preset.label}</Text>
+                </Pressable>
+              ))}
+            </View>
           </View>
 
           <View style={styles.field}>
@@ -232,7 +293,7 @@ export function SettingsScreen({
               keyboardType="number-pad"
             />
             <Text style={styles.helperText}>
-              推理模型在看图时会消耗较多思考 token，留空可由平台按模型默认上限完整输出，避免出现「仅输出思考过程而正文被截断」。如需控费可手动填入（如 8192）。
+              推理模型在看图时会消耗较多思考 token，留空可由平台按模型默认上限完整输出。如需控费可手动填入（如 8192）。
             </Text>
           </View>
 
@@ -298,17 +359,25 @@ export function SettingsScreen({
               )}
             </Pressable>
           </View>
-        </View>
+        </CollapsibleSection>
 
-        {/* P2 Scope Footer */}
-        <View style={styles.infoBox}>
-          <Text style={styles.infoTitle}>当前版本：LabNotes P2（全阶段完整版）</Text>
-          <Text style={styles.infoDesc}>
-            • P0：大项目串联 + 模糊标题规划 + 碎字/拍照自动图注 + 报告归档{'\n'}
-            • P1：导入师兄文字/纸质 SOP + 结果图 AI 质检排错 + 个人 SOP 技能沉淀迭代{'\n'}
-            • P2：步骤快捷倒计时提醒 + 报告/SOP 一键导出 PDF & Markdown + 培养基/稀释比例计算器
-          </Text>
-        </View>
+        {/* 2 & 3. Data Backup & Photo Storage Sections */}
+        <DataAndStorageCards
+          projects={projects}
+          sops={sops}
+          experiments={experiments}
+          settings={settings}
+          backupExpanded={expandedSections.backup}
+          storageExpanded={expandedSections.storage}
+          onToggleBackup={() => toggleSection('backup')}
+          onToggleStorage={() => toggleSection('storage')}
+          onRestoreComplete={onRestoreBackup}
+        />
+
+        {/* Minimal Version Footer */}
+        <Text style={styles.versionFooter}>
+          LabNotes v{appConfig.expo.version}
+        </Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -343,32 +412,29 @@ const styles = StyleSheet.create({
     color: colors.inkSecondary,
     marginTop: -6,
   },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    gap: spacing.md,
-  },
-  switchRow: {
+  switchBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.md,
+    backgroundColor: colors.bg,
+    borderRadius: radii.md,
+    padding: spacing.sm + 4,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   switchMeta: {
     flex: 1,
-    gap: 4,
+    gap: 3,
   },
-  cardTitle: {
-    fontSize: 15,
+  subTitle: {
+    fontSize: 13,
     fontWeight: '700',
     color: colors.ink,
   },
-  cardDesc: {
-    fontSize: 12,
-    lineHeight: 18,
+  subDesc: {
+    fontSize: 11,
+    lineHeight: 16,
     color: colors.inkSecondary,
   },
   presetList: {
@@ -483,21 +549,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
   },
-  infoBox: {
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: radii.lg,
-    padding: spacing.md,
-    gap: 6,
-  },
-  infoTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.ink,
-  },
-  infoDesc: {
+  versionFooter: {
+    textAlign: 'center',
     fontSize: 12,
-    lineHeight: 19,
-    color: colors.inkSecondary,
+    color: colors.inkMuted,
+    marginTop: spacing.sm,
   },
   disabled: {
     opacity: 0.65,

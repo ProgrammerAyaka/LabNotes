@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { processAndPersistPhoto } from '../services/imageManager';
 import {
   AISettings,
   DEFAULT_AI_SETTINGS,
@@ -125,36 +126,18 @@ export async function saveAISettings(settings: AISettings): Promise<void> {
 }
 
 /**
- * 将临时拍摄/选取的照片持久化到 App 私有文档目录，防止系统清理缓存导致实验记录图片丢失。
- * Web 端若已有 base64，则转为 data URL 以便刷新后仍可展示。
+ * 按当前画质配置处理（不裁剪）并持久化照片到 App 私有文档目录，防止系统清理缓存导致图片丢失。
  */
 export async function persistPickedPhoto(
   sourceUri: string,
   base64?: string | null,
   mimeType?: string | null
 ): Promise<string> {
-  if (Platform.OS === 'web') {
-    if (base64) {
-      const safeMime = mimeType || 'image/jpeg';
-      return `data:${safeMime};base64,${base64}`;
-    }
-    return sourceUri;
-  }
-
-  try {
-    const photosDir = new Directory(Paths.document, 'labnotes-photos');
-    if (!photosDir.exists) {
-      photosDir.create({ intermediates: true, idempotent: true });
-    }
-    const ext = mimeType?.includes('png') ? 'png' : 'jpg';
-    const destination = new File(photosDir, `${createId('img')}.${ext}`);
-    const sourceFile = new File(sourceUri);
-    await sourceFile.copy(destination);
-    return destination.uri;
-  } catch (error) {
-    console.warn('[LabNotes] Failed to copy photo to document dir, keeping original URI:', error);
-    return sourceUri;
-  }
+  const res = await processAndPersistPhoto(sourceUri, {
+    fallbackBase64: base64,
+    mimeType,
+  });
+  return res.uri;
 }
 
 export async function readPhotoBase64(uri: string): Promise<string | undefined> {

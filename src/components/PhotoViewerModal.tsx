@@ -100,7 +100,12 @@ export function PhotoViewerModal({
   const diagUi = diag ? diagnosisMeta(diag.assessment) : null;
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent
+      onRequestClose={() => (editing ? setEditing(false) : onClose())}
+    >
       <KeyboardAvoidingView
         style={styles.backdrop}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}

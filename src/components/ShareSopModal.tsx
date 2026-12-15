@@ -84,7 +84,7 @@ export function ShareSopModal({ visible, sop, onClose }: ShareSopModalProps) {
                 style={styles.input}
                 value={sharedBy}
                 onChangeText={setSharedBy}
-                placeholder="署名（如：二师兄 / 小明）"
+                placeholder="署名（如：林同学 / 课题组）"
                 placeholderTextColor={colors.inkMuted}
               />
               <TextInput

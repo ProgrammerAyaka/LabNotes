@@ -216,7 +216,7 @@ export function SopLibraryScreen({
           </Pressable>
         </View>
         <Text style={styles.subtitle}>
-          导入师兄师姐的 Protocol，或让 AI 像 Agent 沉淀 Skill 一样，从你做过的历史实验里持续提炼成功配方与避坑清单。
+          导入外部 Protocol 或课题组 SOP，或让 AI 像 Agent 沉淀 Skill 一样，从你做过的历史实验里持续提炼成功配方与避坑清单。
         </Text>
 
         {/* Primary P1-1 & P1-3 Actions */}
@@ -226,7 +226,7 @@ export function SopLibraryScreen({
             onPress={() => setImportModalOpen(true)}
           >
             <Ionicons name="document-attach-outline" size={17} color="#FFFFFF" />
-            <Text style={styles.primaryActionText}>导入师兄 SOP</Text>
+            <Text style={styles.primaryActionText}>导入外部 SOP</Text>
           </Pressable>
 
           <Pressable
@@ -310,7 +310,7 @@ export function SopLibraryScreen({
             </View>
             <Text style={styles.emptyTitle}>你的 SOP 技能库还是空的</Text>
             <Text style={styles.emptyDesc}>
-              • 点上方「导入师兄 SOP」，粘贴文本或拍纸质 Protocol 即可立刻转成带拍照打卡点的执行清单；{'\n'}
+              • 点上方「导入外部 SOP」，粘贴文本或拍纸质 Protocol 即可立刻转成带拍照打卡点的执行清单；{'\n'}
               • 或归档 1–2 次实验后点「一键沉淀」，AI 会自动总结你的专属配方与避坑经验。
             </Text>
           </View>

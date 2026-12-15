@@ -104,9 +104,9 @@ export interface PersonalSop {
   category: string;
   version: number;
   summary: string;
-  /** 来源：历史实验沉淀 / 导入师兄SOP / 手动创建 */
+  /** 来源：历史实验沉淀 / 导入外部 SOP / 手动创建 */
   origin: 'distilled' | 'imported' | 'manual';
-  /** 若由同学/师兄分享导入，记录分享署名或备注 */
+  /** 若由同组伙伴分享导入，记录分享署名或备注 */
   sharedBy?: string;
   /** 已融合吸收的历史实验 ID 列表 */
   sourceExperimentIds: string[];
@@ -132,6 +132,8 @@ export interface Experiment {
   purpose: string;
   verbalContext?: string;
   sopImageUri?: string;
+  /** 多张 SOP 参考照片路径（与 sopImageUri 兼容并存） */
+  sopImageUris?: string[];
   planSource: 'ai' | 'mock' | 'sop';
   status: ExperimentStatus;
   createdAt: string;

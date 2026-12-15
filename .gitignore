@@ -45,3 +45,10 @@ USER_STORY_MAP.md
 # generated native folders
 /ios
 /android
+
+# local build artifacts
+*.apk
+*.aab
+
+# IDE configs
+.idea/

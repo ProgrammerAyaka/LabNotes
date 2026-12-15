@@ -16,7 +16,7 @@ import {
   View,
 } from 'react-native';
 
-import { parseProtocolToSop } from '../services/aiClient';
+import { parseProtocolToSop, VisionImageInput } from '../services/aiClient';
 import {
   ParsedSharedSopResult,
   pickSopDocumentFile,
@@ -26,6 +26,15 @@ import { createId } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
 import { AISettings, PersonalSop } from '../types/lab';
 import { showNotice } from '../utils/confirm';
+
+const MAX_SOP_PHOTOS = 10;
+
+interface PickedSopPhoto {
+  id: string;
+  uri: string;
+  base64?: string;
+  mimeType?: string;
+}
 
 interface ImportSopModalProps {
   visible: boolean;
@@ -42,11 +51,7 @@ export function ImportSopModal({
 }: ImportSopModalProps) {
   const [rawText, setRawText] = useState('');
   const [importedFileName, setImportedFileName] = useState<string | null>(null);
-  const [pickedImage, setPickedImage] = useState<{
-    uri: string;
-    base64?: string;
-    mimeType?: string;
-  } | null>(null);
+  const [pickedImages, setPickedImages] = useState<PickedSopPhoto[]>([]);
   const [parsing, setParsing] = useState(false);
 
   // 实时 0-Token 检测是否包含 LabNotes 标准分享格式（口令 / 双模 .md / .json）
@@ -58,7 +63,7 @@ export function ImportSopModal({
   const resetForm = () => {
     setRawText('');
     setImportedFileName(null);
-    setPickedImage(null);
+    setPickedImages([]);
   };
 
   const handlePasteFromClipboard = async () => {
@@ -82,7 +87,7 @@ export function ImportSopModal({
       if (res.canceled || !res.content) return;
       setRawText(res.content);
       setImportedFileName(res.fileName || '已选 SOP 文件');
-      setPickedImage(null);
+      setPickedImages([]);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       showNotice('读取文件失败', msg);
@@ -91,6 +96,12 @@ export function ImportSopModal({
 
   const handlePickPhoto = async (source: 'camera' | 'library') => {
     try {
+      const remaining = MAX_SOP_PHOTOS - pickedImages.length;
+      if (remaining <= 0) {
+        showNotice('已达图片数量上限', `单次最多支持上传 ${MAX_SOP_PHOTOS} 张 SOP 照片，可先移除部分图片再添加。`);
+        return;
+      }
+
       if (source === 'camera' && Platform.OS !== 'web') {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
         if (!perm.granted) {
@@ -105,28 +116,54 @@ export function ImportSopModal({
         }
       }
 
-      const opts: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ['images'],
-        quality: 0.5,
-        base64: true,
-        allowsEditing: false,
-      };
       const result =
         source === 'camera' && Platform.OS !== 'web'
-          ? await ImagePicker.launchCameraAsync(opts)
-          : await ImagePicker.launchImageLibraryAsync(opts);
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 0.45,
+              base64: true,
+              allowsEditing: false,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 0.45,
+              base64: true,
+              allowsEditing: false,
+              allowsMultipleSelection: true,
+              orderedSelection: true,
+              selectionLimit: remaining,
+            });
 
-      if (result.canceled || !result.assets?.[0]) return;
-      const asset = result.assets[0];
-      setPickedImage({
-        uri: asset.uri,
-        base64: asset.base64 ?? undefined,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-      });
+      if (result.canceled || !result.assets || result.assets.length === 0) return;
+
+      const added: PickedSopPhoto[] = result.assets
+        .slice(0, remaining)
+        .filter((asset) => Boolean(asset.uri))
+        .map((asset) => ({
+          id: createId('sop_img'),
+          uri: asset.uri,
+          base64: asset.base64 ?? undefined,
+          mimeType: asset.mimeType ?? 'image/jpeg',
+        }));
+
+      if (added.length === 0) return;
+
+      setPickedImages((prev) => [...prev, ...added]);
+
+      if (result.assets.length > remaining) {
+        showNotice(
+          '已按上限截取图片',
+          `最多支持上传 ${MAX_SOP_PHOTOS} 张 SOP 照片，已自动保留前 ${remaining} 张。`
+        );
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       showNotice('读取图片失败', msg);
     }
+  };
+
+  const handleRemovePickedPhoto = (photoId: string) => {
+    setPickedImages((prev) => prev.filter((item) => item.id !== photoId));
   };
 
   const handleImport = async (startImmediately: boolean) => {
@@ -144,10 +181,19 @@ export function ImportSopModal({
       return;
     }
 
-    if (!rawText.trim() && !pickedImage?.base64) {
+    const visionImages: VisionImageInput[] = pickedImages
+      .filter((img): img is PickedSopPhoto & { base64: string } =>
+        Boolean(img.base64?.trim())
+      )
+      .map((img) => ({
+        base64: img.base64,
+        mimeType: img.mimeType ?? 'image/jpeg',
+      }));
+
+    if (!rawText.trim() && visionImages.length === 0) {
       showNotice(
         '请提供 SOP 内容',
-        '可以选择同学发来的 .md / .json 文件、粘贴微信分享口令，或拍照/粘贴普通 Protocol 文字。'
+        '可以选择同学发来的 .md / .json 文件、粘贴微信分享口令，或拍照/多选照片/粘贴普通 Protocol 文字。'
       );
       return;
     }
@@ -156,8 +202,7 @@ export function ImportSopModal({
     try {
       const result = await parseProtocolToSop(
         rawText,
-        pickedImage?.base64,
-        pickedImage?.mimeType,
+        visionImages,
         settings
       );
 
@@ -283,8 +328,17 @@ export function ImportSopModal({
               </View>
             )}
 
-            {/* Photo Protocol Capture (P1-1 AI OCR) */}
-            <Text style={styles.label}>或拍照上传纸质 / 屏幕 Protocol（AI 拆解）</Text>
+            {/* Photo Protocol Capture (P1-1 AI OCR, Multi-Photo Support) */}
+            <View style={styles.textHeaderRow}>
+              <Text style={styles.label}>
+                或拍照上传纸质 / 屏幕 Protocol（支持多张合并识图）
+              </Text>
+              {pickedImages.length > 0 && (
+                <Pressable onPress={() => setPickedImages([])} hitSlop={6}>
+                  <Text style={styles.clearLink}>清空图片</Text>
+                </Pressable>
+              )}
+            </View>
             <View style={styles.photoBtnRow}>
               <Pressable
                 style={styles.photoBtn}
@@ -292,25 +346,48 @@ export function ImportSopModal({
                 disabled={parsing}
               >
                 <Ionicons name="camera-outline" size={16} color={colors.primaryDark} />
-                <Text style={styles.photoBtnText}>拍纸质 SOP</Text>
+                <Text style={styles.photoBtnText}>
+                  {pickedImages.length > 0 ? '继续拍下一页' : '拍纸质 SOP'}
+                </Text>
               </Pressable>
               <Pressable
                 style={styles.photoBtn}
                 onPress={() => handlePickPhoto('library')}
                 disabled={parsing}
               >
-                <Ionicons name="image-outline" size={16} color={colors.primaryDark} />
-                <Text style={styles.photoBtnText}>从相册选图</Text>
+                <Ionicons name="images-outline" size={16} color={colors.primaryDark} />
+                <Text style={styles.photoBtnText}>
+                  {pickedImages.length > 0 ? '继续相册加图' : '相册多选图片'}
+                </Text>
               </Pressable>
             </View>
 
-            {pickedImage && (
-              <View style={styles.previewRow}>
-                <Image source={{ uri: pickedImage.uri }} style={styles.previewImg} />
-                <Text style={styles.previewText}>已选 Protocol 照片，解析时将自动识图</Text>
-                <Pressable onPress={() => setPickedImage(null)} hitSlop={8}>
-                  <Ionicons name="close-circle" size={18} color={colors.inkMuted} />
-                </Pressable>
+            {pickedImages.length > 0 && (
+              <View style={styles.previewBox}>
+                <Text style={styles.previewCountText}>
+                  已选 {pickedImages.length}/{MAX_SOP_PHOTOS} 张 Protocol 照片，解析时将按顺序合并识图
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.previewStrip}
+                >
+                  {pickedImages.map((img, idx) => (
+                    <View key={img.id} style={styles.previewItem}>
+                      <Image source={{ uri: img.uri }} style={styles.previewImg} />
+                      <View style={styles.pageBadge}>
+                        <Text style={styles.pageBadgeText}>P{idx + 1}</Text>
+                      </View>
+                      <Pressable
+                        style={styles.removeImgBtn}
+                        onPress={() => handleRemovePickedPhoto(img.id)}
+                        hitSlop={6}
+                      >
+                        <Ionicons name="close-circle" size={18} color="#FFFFFF" />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
               </View>
             )}
 
@@ -335,7 +412,7 @@ export function ImportSopModal({
                   setRawText(val);
                   if (!val) setImportedFileName(null);
                 }}
-                placeholder="粘贴微信里的 LabNotes 分享口令（自动 0 Token 识别），或粘贴师兄发来的普通长段 Protocol..."
+                placeholder="粘贴微信里的 LabNotes 分享口令（自动 0 Token 识别），或粘贴课题组/文献里的普通长段 Protocol..."
                 placeholderTextColor={colors.inkMuted}
                 multiline
                 scrollEnabled={false}
@@ -346,7 +423,9 @@ export function ImportSopModal({
               <View style={styles.busyBox}>
                 <ActivityIndicator size="small" color={colors.primary} />
                 <Text style={styles.busyText}>
-                  AI 正在忠实提取配方、参数、步骤与必拍照片打卡点...
+                  {pickedImages.length > 1
+                    ? `AI 正在合并识别 ${pickedImages.length} 张照片并提取配方、参数、步骤与必拍打卡点...`
+                    : 'AI 正在忠实提取配方、参数、步骤与必拍照片打卡点...'}
                 </Text>
               </View>
             )}
@@ -509,26 +588,55 @@ const styles = StyleSheet.create({
     color: colors.inkSecondary,
     fontWeight: '600',
   },
-  previewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  previewBox: {
     backgroundColor: colors.bg,
     borderRadius: radii.md,
-    padding: 8,
+    padding: spacing.sm + 2,
     borderWidth: 1,
     borderColor: colors.border,
+    gap: 8,
   },
-  previewImg: {
-    width: 46,
-    height: 46,
-    borderRadius: 6,
+  previewCountText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.inkSecondary,
+  },
+  previewStrip: {
+    gap: 8,
+    paddingRight: 4,
+  },
+  previewItem: {
+    position: 'relative',
+    width: 66,
+    height: 66,
+    borderRadius: 8,
+    overflow: 'hidden',
     backgroundColor: '#0F1A1D',
   },
-  previewText: {
-    flex: 1,
-    fontSize: 12,
-    color: colors.inkSecondary,
+  previewImg: {
+    width: '100%',
+    height: '100%',
+  },
+  pageBadge: {
+    position: 'absolute',
+    left: 4,
+    bottom: 4,
+    backgroundColor: 'rgba(15, 26, 29, 0.78)',
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  pageBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  removeImgBtn: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: 'rgba(15, 26, 29, 0.55)',
+    borderRadius: 10,
   },
   textHeaderRow: {
     flexDirection: 'row',

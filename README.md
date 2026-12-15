@@ -1,5 +1,6 @@
 # LabNotes · AI 移动生物实验记录与 SOP 助手
 
+[![Download Android APK](https://img.shields.io/github/v/release/ProgrammerAyaka/LabNotes?label=Download%20APK&color=0E7C6B&logo=android)](https://github.com/ProgrammerAyaka/LabNotes/releases/latest)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
 [![Expo](https://img.shields.io/badge/Expo-~58.1-000020.svg)](https://expo.dev/)
 [![React Native](https://img.shields.io/badge/React_Native-0.88-61DAFB.svg)](https://reactnative.dev/)
@@ -8,6 +9,19 @@
 **LabNotes** 是一款面向生物湿实验新手与科研人员的开源移动端实验助手（支持 iOS / Android / Web）。它帮助你在实验台前把零碎的口头交代、随手拍摄的过程/结果照片和碎片备注，实时转化为结构化的规范实验报告，并逐步沉淀为可复用、可分享的个人标准 SOP。
 
 > **隐私优先 · BYOK（自带密钥）**：所有实验记录、照片与 API Key 均保存在本地设备中（原生端 API Key 经 `expo-secure-store` 加密存储），不经过任何第三方中转服务器；同时内置**本地演示模式（Mock）**，无需配置 API Key 即可完整体验核心流程。
+
+---
+
+## 下载安装包
+
+想直接体验无需配置开发环境？前往 Releases 页面下载最新 Android 安装包（`.apk`）：
+
+* **[点击下载最新 Android APK（GitHub Releases）](https://github.com/ProgrammerAyaka/LabNotes/releases/latest)**
+
+> **安装与升级提示**：
+> - 首次安装：下载 `.apk` 后在手机上允许「安装未知来源应用」即可安装。
+> - 覆盖升级：若手机上已安装旧版 LabNotes，**请勿卸载**，直接安装新版 APK 即可无损保留原有 SOP 与实验记录。
+> - iOS 用户目前需自行通过源码或 EAS Build 构建安装（见下方「快速开始」）。
 
 ---
 
@@ -51,7 +65,7 @@
 ### 1. 动前规划：从模糊想法或纸质 Protocol 到可执行清单
 * **AI 步骤规划与必拍打卡点**：只需输入模糊的实验标题（如“跑蛋白胶”）及零碎补充，AI 自动生成 5–7 步清晰操作清单、避坑提醒与 2–3 个关键“必拍照片打卡点”。
 * **大项目上下文衔接**：支持创建科研大项目并归类历史实验，AI 规划今日步骤时自动衔接该项目近期的实验进展与遗留建议。
-* **拍照/文本导入 SOP**：直接拍摄白板笔记、师兄师姐的手写注意事项或粘贴冗长文本 Protocol，由视觉/语言模型拆解为标准分步清单。
+* **拍照/文本导入 SOP**：直接拍摄白板笔记、手写实验注意事项或粘贴冗长文本 Protocol，由视觉/语言模型拆解为标准分步清单。
 
 ### 2. 动中记录：适配实验台双手受限场景
 * **拍照绑定步骤 + 自动生成规范图注**：在对应步骤下随手拍照并附上几个碎字备注（如泳道顺序、温度、异常现象），AI 结合视觉内容与步骤上下文自动补全规范图注与标准实验描述。

@@ -14,6 +14,7 @@ import {
 
 import { RecipeCalculatorModal } from '../components/RecipeCalculatorModal';
 import { ShareSopModal } from '../components/ShareSopModal';
+import { useHardwareBack } from '../hooks/useHardwareBack';
 import { distillPersonalSop } from '../services/aiClient';
 import { exportSopToMarkdown } from '../services/markdownExport';
 import { exportSopToPdf } from '../services/pdfExport';
@@ -88,6 +89,24 @@ export function SopDetailScreen({
     sop.pitfalls.join('\n')
   );
   const [stepDraft, setStepDraft] = useState<SopStepDraft | null>(null);
+
+  // 适配系统级返回：优先退出步骤编辑 / 元信息编辑 / 进化选择面板，否则返回 SOP 库
+  useHardwareBack(() => {
+    if (stepDraft) {
+      setStepDraft(null);
+      return true;
+    }
+    if (editingMeta) {
+      setEditingMeta(false);
+      return true;
+    }
+    if (showEvolvePicker) {
+      setShowEvolvePicker(false);
+      return true;
+    }
+    onBack();
+    return true;
+  });
 
   const unabsorbedExperiments = useMemo(() => {
     const absorbed = new Set(sop.sourceExperimentIds);

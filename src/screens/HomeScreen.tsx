@@ -17,15 +17,22 @@ import {
 
 import { ProjectModal } from '../components/ProjectModal';
 import {
-  extractSopContextFromImage,
+  extractSopContextFromImages,
   generateExperimentPlan,
   ProjectPlanContext,
+  VisionImageInput,
 } from '../services/aiClient';
-import { createId, persistPickedPhoto } from '../storage/storage';
+import {
+  deletePhotoFilesIfUnreferenced,
+  processAndPersistPhoto,
+} from '../services/imageManager';
+import { createId } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
 import { AISettings, Experiment, LabProject, PersonalSop } from '../types/lab';
 import { confirmAction, showNotice } from '../utils/confirm';
 import { formatDateTime } from '../utils/format';
+
+const MAX_SOP_PHOTOS = 10;
 
 interface HomeScreenProps {
   settings: AISettings;
@@ -71,8 +78,9 @@ export function HomeScreen({
 }: HomeScreenProps) {
   const [rawTitle, setRawTitle] = useState('');
   const [verbalContext, setVerbalContext] = useState('');
-  const [sopImageUri, setSopImageUri] = useState<string | undefined>(undefined);
+  const [sopImageUris, setSopImageUris] = useState<string[]>([]);
   const [scanningSop, setScanningSop] = useState(false);
+  const [scanningCount, setScanningCount] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [sopEditorModalOpen, setSopEditorModalOpen] = useState(false);
@@ -102,6 +110,15 @@ export function HomeScreen({
 
   const handleScanSopPhoto = async (source: 'camera' | 'library') => {
     try {
+      const remaining = MAX_SOP_PHOTOS - sopImageUris.length;
+      if (remaining <= 0) {
+        showNotice(
+          '已达图片数量上限',
+          `单次最多支持附带 ${MAX_SOP_PHOTOS} 张 SOP 照片，可先移除部分图片再添加。`
+        );
+        return;
+      }
+
       if (source === 'camera' && Platform.OS !== 'web') {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
         if (!perm.granted) {
@@ -116,41 +133,60 @@ export function HomeScreen({
         }
       }
 
-      const pickerOptions: ImagePicker.ImagePickerOptions = {
-        mediaTypes: ['images'],
-        quality: 0.5,
-        base64: true,
-        allowsEditing: false,
-      };
-
       const result =
         source === 'camera' && Platform.OS !== 'web'
-          ? await ImagePicker.launchCameraAsync(pickerOptions)
-          : await ImagePicker.launchImageLibraryAsync(pickerOptions);
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              quality: 1,
+              base64: false,
+              allowsEditing: false,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              quality: 1,
+              base64: Platform.OS === 'web',
+              allowsEditing: false,
+              allowsMultipleSelection: true,
+              orderedSelection: true,
+              selectionLimit: remaining,
+            });
 
-      if (result.canceled || !result.assets?.[0]) {
+      if (result.canceled || !result.assets || result.assets.length === 0) {
         return;
       }
 
-      const asset = result.assets[0];
-      if (!asset.base64) {
-        showNotice('读取图片失败', '未能获取图片编码数据，请重试。');
+      const pickedAssets = result.assets.slice(0, remaining);
+      const validAssets = pickedAssets.filter((asset) => Boolean(asset.uri));
+      if (validAssets.length === 0) {
+        showNotice('读取图片失败', '未能获取图片文件，请重试。');
         return;
       }
 
       setScanningSop(true);
-      const persisted = await persistPickedPhoto(
-        asset.uri,
-        asset.base64,
-        asset.mimeType
-      );
-      setSopImageUri(persisted);
+      setScanningCount(validAssets.length);
 
-      const extracted = await extractSopContextFromImage(
-        asset.base64,
-        asset.mimeType ?? 'image/jpeg',
-        settings
-      );
+      const persistedUris: string[] = [];
+      const visionInputs: VisionImageInput[] = [];
+      for (const asset of validAssets) {
+        const processed = await processAndPersistPhoto(asset.uri, {
+          fallbackBase64: asset.base64,
+          mimeType: asset.mimeType,
+          width: asset.width,
+          height: asset.height,
+          needBase64: true,
+        });
+        persistedUris.push(processed.uri);
+        if (processed.base64) {
+          visionInputs.push({
+            base64: processed.base64,
+            mimeType: processed.mimeType,
+          });
+        }
+      }
+
+      setSopImageUris((prev) => [...prev, ...persistedUris]);
+
+      const extracted = await extractSopContextFromImages(visionInputs, settings);
 
       if (extracted.fallbackReason) {
         showNotice('SOP 识图提示', extracted.fallbackReason);
@@ -158,20 +194,31 @@ export function HomeScreen({
       }
 
       if (extracted.extractedText) {
+        const headerTag =
+          validAssets.length > 1
+            ? `【拍照识别 ${validAssets.length} 张 SOP/笔记】`
+            : '【拍照识别 SOP/笔记】';
         setVerbalContext((prev) =>
           prev.trim()
-            ? `${prev.trim()}\n\n【拍照识别 SOP/笔记】\n${extracted.extractedText}`
+            ? `${prev.trim()}\n\n${headerTag}\n${extracted.extractedText}`
             : extracted.extractedText
         );
       }
       if (!rawTitle.trim() && extracted.suggestedTitle) {
         setRawTitle(extracted.suggestedTitle);
       }
+      if (result.assets.length > remaining) {
+        showNotice(
+          '已按上限截取图片',
+          `最多支持附带 ${MAX_SOP_PHOTOS} 张 SOP 照片，已自动识别前 ${remaining} 张。`
+        );
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       showNotice('SOP 拍照识别失败', msg);
     } finally {
       setScanningSop(false);
+      setScanningCount(0);
     }
   };
 
@@ -180,7 +227,7 @@ export function HomeScreen({
     if (!trimmed) {
       showNotice(
         '先写一个大概标题',
-        '比如“跑蛋白胶”“做PCR”或“细胞传代”，也可以直接拍一张师兄给的 SOP 照片自动识别。'
+        '比如“跑蛋白胶”“做PCR”或“细胞传代”，也可以直接拍一张实验室 SOP / 笔记照片自动识别。'
       );
       return;
     }
@@ -216,7 +263,8 @@ export function HomeScreen({
         category: plan.category,
         purpose: plan.purpose,
         verbalContext: verbalContext.trim() || undefined,
-        sopImageUri,
+        sopImageUri: sopImageUris[0],
+        sopImageUris: sopImageUris.length > 0 ? sopImageUris : undefined,
         planSource: plan.source,
         status: 'in_progress',
         createdAt: now,
@@ -226,7 +274,7 @@ export function HomeScreen({
 
       setRawTitle('');
       setVerbalContext('');
-      setSopImageUri(undefined);
+      setSopImageUris([]);
       onExperimentCreated(newExperiment);
 
       if (plan.fallbackReason) {
@@ -271,7 +319,7 @@ export function HomeScreen({
         </View>
 
         <Text style={styles.subtitle}>
-          选好所属大项目、写个大概标题或拍一张师兄的 SOP 笔记，AI 会顺着项目进度帮你生成今天的操作步骤与必拍打卡点。
+          选好所属大项目、写个大概标题或拍一张实验室 SOP / 笔记，AI 会顺着项目进度帮你生成今天的操作步骤与必拍打卡点。
         </Text>
 
         {/* P1-3 Quick Launch from Personal SOP Skills */}
@@ -414,7 +462,7 @@ export function HomeScreen({
           </Text>
           <TextInput
             style={styles.titleInput}
-            placeholder="例如：今天跟师兄跑个蛋白胶 / MMP9 镍柱纯化..."
+            placeholder="例如：今天跑 SDS-PAGE 蛋白胶 / MMP9 镍柱纯化..."
             placeholderTextColor={colors.inkMuted}
             value={rawTitle}
             onChangeText={setRawTitle}
@@ -447,7 +495,7 @@ export function HomeScreen({
           {/* Step 2: Senior Verbal Context + Photo OCR */}
           <View style={[styles.fieldHeaderRow, { marginTop: spacing.sm }]}>
             <Text style={styles.fieldLabel}>
-              2. 师兄师姐交代的零碎信息 / SOP（选填）
+              2. 实验室交代的零碎信息 / 参考 SOP（选填）
             </Text>
           </View>
 
@@ -462,7 +510,9 @@ export function HomeScreen({
               disabled={scanningSop}
             >
               <Ionicons name="camera-outline" size={16} color={colors.primaryDark} />
-              <Text style={styles.sopScanBtnText}>拍照识别 SOP/笔记</Text>
+              <Text style={styles.sopScanBtnText}>
+                {sopImageUris.length > 0 ? '继续拍下一页' : '拍照识别 SOP/笔记'}
+              </Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [
@@ -473,8 +523,10 @@ export function HomeScreen({
               onPress={() => handleScanSopPhoto('library')}
               disabled={scanningSop}
             >
-              <Ionicons name="image-outline" size={16} color={colors.primaryDark} />
-              <Text style={styles.sopScanBtnText}>相册选图识别</Text>
+              <Ionicons name="images-outline" size={16} color={colors.primaryDark} />
+              <Text style={styles.sopScanBtnText}>
+                {sopImageUris.length > 0 ? '相册继续加图' : '相册多选识图'}
+              </Text>
             </Pressable>
           </View>
 
@@ -482,20 +534,56 @@ export function HomeScreen({
             <View style={styles.scanningBanner}>
               <ActivityIndicator size="small" color={colors.primary} />
               <Text style={styles.scanningText}>
-                AI 正在识图提取 SOP 步骤、参数与注意事项...
+                {scanningCount > 1
+                  ? `AI 正在合并识别 ${scanningCount} 张 SOP/笔记照片，提取步骤与参数...`
+                  : 'AI 正在识图提取 SOP 步骤、参数与注意事项...'}
               </Text>
             </View>
           )}
 
-          {sopImageUri && !scanningSop && (
-            <View style={styles.sopPreviewRow}>
-              <Image source={{ uri: sopImageUri }} style={styles.sopPreviewThumb} />
-              <Text style={styles.sopPreviewLabel}>
-                已附带 SOP 参考图，下方文字可自由核对修改
-              </Text>
-              <Pressable onPress={() => setSopImageUri(undefined)} hitSlop={8}>
-                <Ionicons name="close-circle" size={18} color={colors.inkMuted} />
-              </Pressable>
+          {sopImageUris.length > 0 && !scanningSop && (
+            <View style={styles.sopPreviewBox}>
+              <View style={styles.sopPreviewHeader}>
+                <Text style={styles.sopPreviewLabel}>
+                  已附带 {sopImageUris.length}/{MAX_SOP_PHOTOS} 张 SOP 参考图，下方文字可核对修改
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    const removed = sopImageUris;
+                    setSopImageUris([]);
+                    void deletePhotoFilesIfUnreferenced(removed, allExperiments);
+                  }}
+                  hitSlop={8}
+                >
+                  <Text style={styles.contextClearText}>清空图片</Text>
+                </Pressable>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.sopPreviewStrip}
+              >
+                {sopImageUris.map((uri, idx) => (
+                  <View key={`${uri}_${idx}`} style={styles.sopPreviewItem}>
+                    <Image source={{ uri }} style={styles.sopPreviewThumb} />
+                    <View style={styles.sopPageBadge}>
+                      <Text style={styles.sopPageBadgeText}>P{idx + 1}</Text>
+                    </View>
+                    <Pressable
+                      style={styles.sopRemoveBtn}
+                      onPress={() => {
+                        setSopImageUris((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        );
+                        void deletePhotoFilesIfUnreferenced([uri], allExperiments);
+                      }}
+                      hitSlop={6}
+                    >
+                      <Ionicons name="close-circle" size={17} color="#FFFFFF" />
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
             </View>
           )}
 
@@ -516,7 +604,7 @@ export function HomeScreen({
                   style={[styles.contextToolBtn, styles.contextClearBtn]}
                   onPress={() => {
                     setVerbalContext('');
-                    setSopImageUri(undefined);
+                    setSopImageUris([]);
                   }}
                 >
                   <Text style={styles.contextClearText}>清空</Text>
@@ -532,7 +620,7 @@ export function HomeScreen({
           >
             <TextInput
               style={styles.contextInput}
-              placeholder="可直接输入，或点上方按钮拍下师兄手写纸条/白板/打印 SOP，自动识别填入这里..."
+              placeholder="可直接输入，或点上方按钮拍下手写纸条/白板/打印 SOP，自动识别填入这里..."
               placeholderTextColor={colors.inkMuted}
               value={verbalContext}
               onChangeText={setVerbalContext}
@@ -974,21 +1062,56 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.primaryDark,
   },
-  sopPreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  sopPreviewBox: {
     backgroundColor: colors.bg,
     borderRadius: radii.sm,
-    padding: 6,
+    padding: spacing.sm,
     borderWidth: 1,
     borderColor: colors.border,
+    gap: 8,
+  },
+  sopPreviewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sopPreviewStrip: {
+    gap: 8,
+    paddingRight: 4,
+  },
+  sopPreviewItem: {
+    position: 'relative',
+    width: 58,
+    height: 58,
+    borderRadius: 7,
+    overflow: 'hidden',
+    backgroundColor: '#0F1A1D',
   },
   sopPreviewThumb: {
-    width: 40,
-    height: 40,
-    borderRadius: 6,
-    backgroundColor: '#0F1A1D',
+    width: '100%',
+    height: '100%',
+  },
+  sopPageBadge: {
+    position: 'absolute',
+    left: 3,
+    bottom: 3,
+    backgroundColor: 'rgba(15, 26, 29, 0.78)',
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  sopPageBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  sopRemoveBtn: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: 'rgba(15, 26, 29, 0.55)',
+    borderRadius: 10,
   },
   sopPreviewLabel: {
     flex: 1,
