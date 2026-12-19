@@ -4,6 +4,115 @@ import { Platform } from 'react-native';
 export const TIMER_NOTIFICATION_CHANNEL_ID = 'labnotes-timers';
 
 let initialized = false;
+let webAudioCtx: AudioContext | null = null;
+
+function getWebAudioContext(): AudioContext | null {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
+  if (webAudioCtx) return webAudioCtx;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    webAudioCtx = new AudioCtx();
+    return webAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 在用户点击「开始计时」的手势上下文中提前解锁 Web AudioContext，
+ * 确保倒计时到点时在 iOS Safari / Android Chrome 上能够顺利发声。
+ */
+export function primeWebTimerAudio(): void {
+  const ctx = getWebAudioContext();
+  if (ctx && ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+}
+
+/**
+ * 使用 Web Audio API 合成温和清脆的三连实验提示音（无需外部音频文件）。
+ */
+export function playWebTimerChime(): void {
+  const ctx = getWebAudioContext();
+  if (!ctx) return;
+
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const notes = [880, 1046.5, 1318.5]; // A5 -> C6 -> E6
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.22);
+
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.22);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.22 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.22 + 0.2);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.22);
+      osc.stop(now + idx * 0.22 + 0.21);
+    });
+  } catch {
+    // ignore audio playback errors
+  }
+}
+
+/**
+ * Web / PWA 倒计时结束提醒：声音 + Android 震动 + 浏览器/PWA 系统通知。
+ */
+export async function fireWebTimerFinishedAlert(params: {
+  stepOrder: number;
+  stepTitle: string;
+  experimentTitle?: string;
+}): Promise<void> {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+
+  playWebTimerChime();
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([260, 120, 260, 120, 260]);
+    }
+  } catch {
+    // ignore vibration errors
+  }
+
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    return;
+  }
+
+  const title = `⏱ 实验倒计时结束 · 第 ${params.stepOrder} 步`;
+  const body = `「${params.stepTitle}」${
+    params.experimentTitle ? `（${params.experimentTitle}）` : ''
+  }已到点，请及时回到实验台操作或拍照留档。`;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          icon: '/icons/icon-192.png',
+          badge: '/icons/icon-192.png',
+          tag: `labnotes-timer-${params.stepOrder}`,
+        });
+        return;
+      }
+    }
+    new Notification(title, { body, icon: '/icons/icon-192.png' });
+  } catch {
+    // ignore notification failure on restricted browsers
+  }
+}
 
 /**
  * 初始化实验倒计时通知通道与前台展示策略。
@@ -46,7 +155,19 @@ export async function initTimerNotifications(): Promise<void> {
 }
 
 export async function ensureNotificationPermission(): Promise<boolean> {
-  if (Platform.OS === 'web') return false;
+  if (Platform.OS === 'web') {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+      return false;
+    }
+    if (Notification.permission === 'granted') return true;
+    if (Notification.permission === 'denied') return false;
+    try {
+      const perm = await Notification.requestPermission();
+      return perm === 'granted';
+    } catch {
+      return false;
+    }
+  }
   await initTimerNotifications();
 
   try {

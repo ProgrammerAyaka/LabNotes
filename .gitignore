@@ -6,6 +6,8 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-edgeone/
+dist-edgeone.zip
 web-build/
 expo-env.d.ts
 
@@ -38,6 +40,7 @@ yarn-error.*
 # local AI agent workspace configs & planning notes
 .agents/
 USER_STORY_MAP.md
+project-plan/
 
 # typescript
 *.tsbuildinfo
@@ -52,3 +55,9 @@ USER_STORY_MAP.md
 
 # IDE configs
 .idea/
+
+# Tencent Cloud EdgeOne
+.env
+.edgeone/*
+.tef_dist/*
+  

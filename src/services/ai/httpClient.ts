@@ -1,4 +1,9 @@
 import { AISettings } from '../../types/lab';
+import {
+  getHostedProxyBaseUrl,
+  isHostedProxySupported,
+  resolveEffectiveAIMode,
+} from './hostedConfig';
 
 export interface VisionImageInput {
   base64: string;
@@ -40,8 +45,10 @@ export function normalizeBaseUrl(baseUrl: string): string {
 }
 
 export function canUseRealAI(settings: AISettings): boolean {
+  const mode = resolveEffectiveAIMode(settings);
+  if (mode === 'mock') return false;
+  if (mode === 'hosted') return isHostedProxySupported();
   return (
-    !settings.useMockMode &&
     Boolean(settings.apiKey.trim()) &&
     Boolean(settings.baseUrl.trim()) &&
     Boolean(settings.model.trim())
@@ -179,6 +186,9 @@ export function toVisionImagePart(img: VisionImageInput): {
 }
 
 export function getCandidateVisionModels(settings: AISettings): string[] {
+  if (resolveEffectiveAIMode(settings) === 'hosted') {
+    return ['vision'];
+  }
   const configuredVision = settings.visionModel.trim();
   const primaryModel = settings.model.trim();
   return configuredVision && configuredVision !== primaryModel
@@ -227,6 +237,14 @@ function parseSseFallback(responseText: string): ChatCompletionResult | null {
   return { content: merged, finishReason: lastFinishReason };
 }
 
+function messagesContainImage(messages: ChatMessage[]): boolean {
+  return messages.some(
+    (msg) =>
+      Array.isArray(msg.content) &&
+      msg.content.some((part) => part.type === 'image_url')
+  );
+}
+
 export async function callChatCompletionDetailed(
   settings: AISettings,
   messages: ChatMessage[],
@@ -237,10 +255,20 @@ export async function callChatCompletionDetailed(
     preferNoThinking?: boolean;
   }
 ): Promise<ChatCompletionResult> {
-  const baseUrl = normalizeBaseUrl(settings.baseUrl);
+  const mode = resolveEffectiveAIMode(settings);
+  const isHosted = mode === 'hosted';
+  const hasVision = messagesContainImage(messages);
+
+  const baseUrl = isHosted
+    ? normalizeBaseUrl(`${getHostedProxyBaseUrl()}/v1`)
+    : normalizeBaseUrl(settings.baseUrl);
   const endpoint = `${baseUrl}/chat/completions`;
-  const model = options?.modelOverride?.trim() || settings.model.trim();
-  const isDashScope = /aliyuncs\.com/i.test(baseUrl);
+  const model = isHosted
+    ? hasVision
+      ? 'vision'
+      : 'text'
+    : options?.modelOverride?.trim() || settings.model.trim();
+  const isDashScope = !isHosted && /aliyuncs\.com/i.test(baseUrl);
 
   const sendRequest = async (includeDisableThinking: boolean) => {
     const body: Record<string, unknown> = {
@@ -249,6 +277,10 @@ export async function callChatCompletionDetailed(
       stream: false,
       temperature: options?.temperature ?? 0.3,
     };
+
+    if (isHosted) {
+      body.x_labnotes_task = hasVision ? 'vision' : 'text';
+    }
 
     const configuredMax = Number.parseInt((settings.maxTokens || '').trim(), 10);
     if (Number.isFinite(configuredMax) && configuredMax > 0) {
@@ -261,12 +293,20 @@ export async function callChatCompletionDetailed(
       body.enable_thinking = false;
     }
 
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (isHosted) {
+      if (settings.accessCode?.trim()) {
+        headers['X-LabNotes-Access-Code'] = settings.accessCode.trim();
+      }
+    } else {
+      headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
+    }
+
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${settings.apiKey.trim()}`,
-      },
+      headers,
       body: JSON.stringify(body),
     });
 
@@ -296,6 +336,23 @@ export async function callChatCompletionDetailed(
       detail = errJson?.error?.message || errJson?.message || detail;
     } catch {
       // keep raw slice
+    }
+
+    if (isHosted && response.status === 429) {
+      throw new Error(
+        detail ||
+          '当前内置 AI 公共额度达到频次上限，请稍后再试，或在「AI 设置」中切换为你自己的 API Key。'
+      );
+    }
+    if (isHosted && (response.status === 401 || response.status === 403)) {
+      throw new Error(
+        detail || '内置 AI 需要有效的访问口令，请在「AI 设置」中填写后重试。'
+      );
+    }
+    if (isHosted && response.status === 503) {
+      throw new Error(
+        detail || '内置 AI 暂不可用，请稍后重试或在「AI 设置」使用自定义 API Key。'
+      );
     }
     throw new Error(`HTTP ${response.status}: ${detail}`);
   }
@@ -356,6 +413,29 @@ export async function callChatCompletion(
 export async function testAIConnection(
   settings: AISettings
 ): Promise<{ ok: boolean; message: string }> {
+  const mode = resolveEffectiveAIMode(settings);
+
+  if (mode === 'hosted') {
+    if (!isHostedProxySupported()) {
+      return { ok: false, message: '当前环境暂不支持内置 AI' };
+    }
+    try {
+      const reply = await callChatCompletion(
+        { ...settings, aiMode: 'hosted', useMockMode: false },
+        [{ role: 'user', content: '连接测试：请仅回复“连接成功”四个字。' }],
+        { temperature: 0, preferNoThinking: true }
+      );
+      const cleaned = stripThinkTags(reply).trim();
+      return {
+        ok: true,
+        message: `内置 AI 连通正常（回复：${cleaned.slice(0, 40) || 'OK'}）`,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return { ok: false, message: `内置 AI 连接失败：${msg}` };
+    }
+  }
+
   if (!settings.apiKey.trim()) {
     return { ok: false, message: '请先填写 API Key' };
   }
@@ -365,7 +445,7 @@ export async function testAIConnection(
 
   try {
     const reply = await callChatCompletion(
-      settings,
+      { ...settings, aiMode: 'custom', useMockMode: false },
       [{ role: 'user', content: '连接测试：请仅回复“连接成功”四个字。' }],
       { temperature: 0, preferNoThinking: true }
     );

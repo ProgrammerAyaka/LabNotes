@@ -3,7 +3,6 @@ import * as ImagePicker from 'expo-image-picker';
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -15,17 +14,22 @@ import {
   View,
 } from 'react-native';
 
+import { LabImage } from '../components/LabImage';
 import { ProjectModal } from '../components/ProjectModal';
 import {
+  canUseRealAI,
   extractSopContextFromImages,
   generateExperimentPlan,
+  getCachedHostedAIConfig,
   ProjectPlanContext,
+  resolveEffectiveAIMode,
   VisionImageInput,
 } from '../services/aiClient';
 import {
   deletePhotoFilesIfUnreferenced,
   processAndPersistPhoto,
 } from '../services/imageManager';
+import { pickWebImages } from '../services/webCameraPicker';
 import { createId } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
 import { AISettings, Experiment, LabProject, PersonalSop } from '../types/lab';
@@ -85,7 +89,9 @@ export function HomeScreen({
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [sopEditorModalOpen, setSopEditorModalOpen] = useState(false);
 
-  const isRealAIReady = !settings.useMockMode && Boolean(settings.apiKey.trim());
+  const effectiveAiMode = resolveEffectiveAIMode(settings);
+  const isRealAIReady = canUseRealAI(settings);
+  const hostedDisplayName = getCachedHostedAIConfig().displayName || '内置 AI';
 
   const projectMap = useMemo(() => {
     const map = new Map<string, LabProject>();
@@ -119,46 +125,67 @@ export function HomeScreen({
         return;
       }
 
-      if (source === 'camera' && Platform.OS !== 'web') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) {
-          showNotice('需要相机权限', '请在系统设置中允许 LabNotes 访问相机以拍摄 SOP 或笔记。');
+      let validAssets: Array<{
+        uri: string;
+        base64?: string | null;
+        mimeType?: string | null;
+        width?: number;
+        height?: number;
+      }> = [];
+      let truncated = false;
+
+      if (Platform.OS === 'web') {
+        const webAssets = await pickWebImages(source, {
+          multiple: source === 'library',
+          maxCount: remaining,
+        });
+        validAssets = webAssets.map((a) => ({
+          uri: a.uri,
+          mimeType: a.mimeType,
+        }));
+      } else {
+        if (source === 'camera') {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) {
+            showNotice('需要相机权限', '请在系统设置中允许 LabNotes 访问相机以拍摄 SOP 或笔记。');
+            return;
+          }
+        } else {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) {
+            showNotice('需要相册权限', '请在系统设置中允许 LabNotes 读取相册图片。');
+            return;
+          }
+        }
+
+        const result =
+          source === 'camera'
+            ? await ImagePicker.launchCameraAsync({
+                mediaTypes: ['images'],
+                quality: 1,
+                base64: false,
+                allowsEditing: false,
+              })
+            : await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                quality: 1,
+                base64: false,
+                allowsEditing: false,
+                allowsMultipleSelection: true,
+                orderedSelection: true,
+                selectionLimit: remaining,
+              });
+
+        if (result.canceled || !result.assets || result.assets.length === 0) {
           return;
         }
-      } else if (source === 'library' && Platform.OS !== 'web') {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-          showNotice('需要相册权限', '请在系统设置中允许 LabNotes 读取相册图片。');
-          return;
-        }
+        truncated = result.assets.length > remaining;
+        validAssets = result.assets
+          .slice(0, remaining)
+          .filter((asset) => Boolean(asset.uri));
       }
 
-      const result =
-        source === 'camera' && Platform.OS !== 'web'
-          ? await ImagePicker.launchCameraAsync({
-              mediaTypes: ['images'],
-              quality: 1,
-              base64: false,
-              allowsEditing: false,
-            })
-          : await ImagePicker.launchImageLibraryAsync({
-              mediaTypes: ['images'],
-              quality: 1,
-              base64: Platform.OS === 'web',
-              allowsEditing: false,
-              allowsMultipleSelection: true,
-              orderedSelection: true,
-              selectionLimit: remaining,
-            });
-
-      if (result.canceled || !result.assets || result.assets.length === 0) {
-        return;
-      }
-
-      const pickedAssets = result.assets.slice(0, remaining);
-      const validAssets = pickedAssets.filter((asset) => Boolean(asset.uri));
       if (validAssets.length === 0) {
-        showNotice('读取图片失败', '未能获取图片文件，请重试。');
         return;
       }
 
@@ -207,7 +234,7 @@ export function HomeScreen({
       if (!rawTitle.trim() && extracted.suggestedTitle) {
         setRawTitle(extracted.suggestedTitle);
       }
-      if (result.assets.length > remaining) {
+      if (truncated) {
         showNotice(
           '已按上限截取图片',
           `最多支持附带 ${MAX_SOP_PHOTOS} 张 SOP 照片，已自动识别前 ${remaining} 张。`
@@ -313,7 +340,11 @@ export function HomeScreen({
               ]}
             />
             <Text style={styles.modePillText}>
-              {isRealAIReady ? settings.model.slice(0, 14) : '演示模式'}
+              {effectiveAiMode === 'hosted' && isRealAIReady
+                ? hostedDisplayName.slice(0, 14)
+                : isRealAIReady
+                ? settings.model.slice(0, 14)
+                : '演示模式'}
             </Text>
           </Pressable>
         </View>
@@ -565,7 +596,7 @@ export function HomeScreen({
               >
                 {sopImageUris.map((uri, idx) => (
                   <View key={`${uri}_${idx}`} style={styles.sopPreviewItem}>
-                    <Image source={{ uri }} style={styles.sopPreviewThumb} />
+                    <LabImage source={{ uri }} style={styles.sopPreviewThumb} />
                     <View style={styles.sopPageBadge}>
                       <Text style={styles.sopPageBadgeText}>P{idx + 1}</Text>
                     </View>
@@ -742,9 +773,11 @@ export function HomeScreen({
               已建 {projects.length} 个项目 · 累计归档 {archivedCount} 份实验报告
             </Text>
             <Text style={styles.tipDesc}>
-              {isRealAIReady
+              {effectiveAiMode === 'hosted' && isRealAIReady
+                ? `当前已连接「${hostedDisplayName}」，开箱即用，支持步骤拆解、SOP/胶图识图与报告归档。`
+                : isRealAIReady
                 ? `当前已连接 ${settings.model}，支持文字规划与 SOP/胶图视觉理解。`
-                : '当前处于本地演示模式。可在「AI 设置」填入千问 TokenPlan 的 API Key 启用真实 AI。'}
+                : '当前处于本地演示模式。可在「AI 设置」切换内置 AI 或填入你自己的 API Key。'}
             </Text>
           </View>
         </View>

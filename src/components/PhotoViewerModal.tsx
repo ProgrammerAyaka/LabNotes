@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -14,6 +13,7 @@ import {
   View,
 } from 'react-native';
 
+import { LabImage } from './LabImage';
 import { colors, radii, spacing } from '../theme/colors';
 import { PhotoDiagnosis, StepPhoto } from '../types/lab';
 import { captionSourceLabel, formatDateTime } from '../utils/format';
@@ -126,7 +126,7 @@ export function PhotoViewerModal({
           </View>
 
           <ScrollView contentContainerStyle={styles.content}>
-            <Image
+            <LabImage
               source={{ uri: photo.uri }}
               style={styles.fullImage}
               resizeMode="contain"

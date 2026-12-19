@@ -1,0 +1,35 @@
+{
+  "id": "/",
+  "name": "LabNotes · AI 生物实验助手",
+  "short_name": "LabNotes",
+  "description": "面向湿实验科研人员的 AI 移动实验记录本与 SOP 助手，支持步骤拆解、拍照图注、质检排错与一键归档。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#F4F7F6",
+  "theme_color": "#0D7A6F",
+  "categories": ["education", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

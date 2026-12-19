@@ -4,6 +4,14 @@ import { Platform } from 'react-native';
 
 import { loadImageCompressionConfig } from '../config/imageConfig';
 import { Experiment } from '../types/lab';
+import { compressWebImage } from './webImageCompressor';
+import {
+  deleteWebPhoto,
+  isWebIdbPhotoUri,
+  listWebPhotos,
+  makeWebIdbPhotoUri,
+  putWebPhoto,
+} from './webPhotoStore';
 
 export const PHOTOS_DIR_NAME = 'labnotes-photos';
 
@@ -48,6 +56,7 @@ export function extractPhotoFilename(uri: string): string | null {
 
 export function isManagedPhotoUri(uri: string): boolean {
   if (!uri || uri.startsWith('data:')) return false;
+  if (isWebIdbPhotoUri(uri)) return true;
   return uri.includes(`/${PHOTOS_DIR_NAME}/`);
 }
 
@@ -106,6 +115,40 @@ export async function processAndPersistPhoto(
   const safeInputMime = options?.mimeType || 'image/jpeg';
 
   if (Platform.OS === 'web') {
+    const config = await loadImageCompressionConfig();
+    try {
+      const compressed = await compressWebImage(sourceUri, config, {
+        fallbackBase64: options?.fallbackBase64,
+        mimeType: safeInputMime,
+        needBase64: options?.needBase64,
+      });
+
+      const ext = compressed.mimeType.includes('png') ? 'png' : 'jpg';
+      const filename = `${makeImgId()}.${ext}`;
+      const stored = await putWebPhoto(filename, compressed.blob);
+
+      if (stored) {
+        return {
+          uri: makeWebIdbPhotoUri(filename),
+          base64: compressed.base64,
+          mimeType: compressed.mimeType,
+        };
+      }
+
+      // 极端隐私模式禁用 IndexedDB 时降级为压缩后的 DataURL
+      const fallbackDataBase64 =
+        compressed.base64 || options?.fallbackBase64 || undefined;
+      if (fallbackDataBase64) {
+        return {
+          uri: `data:${compressed.mimeType};base64,${fallbackDataBase64}`,
+          base64: fallbackDataBase64,
+          mimeType: compressed.mimeType,
+        };
+      }
+    } catch (err) {
+      console.warn('[LabNotes] Web photo persistence failed, falling back:', err);
+    }
+
     if (options?.fallbackBase64) {
       return {
         uri: `data:${safeInputMime};base64,${options.fallbackBase64}`,
@@ -220,11 +263,23 @@ export async function deletePhotoFilesIfUnreferenced(
   candidateUris: string[],
   remainingExperiments: Experiment[]
 ): Promise<number> {
-  if (Platform.OS === 'web' || candidateUris.length === 0) return 0;
+  if (candidateUris.length === 0) return 0;
 
   const stillReferenced = collectAllReferencedPhotoNames(remainingExperiments);
-  const photosDir = getPhotosDirectory();
   let deleted = 0;
+
+  if (Platform.OS === 'web') {
+    for (const uri of Array.from(new Set(candidateUris))) {
+      if (!isManagedPhotoUri(uri)) continue;
+      const filename = extractPhotoFilename(uri);
+      if (!filename || stillReferenced.has(filename)) continue;
+      const ok = await deleteWebPhoto(filename);
+      if (ok) deleted += 1;
+    }
+    return deleted;
+  }
+
+  const photosDir = getPhotosDirectory();
 
   for (const uri of Array.from(new Set(candidateUris))) {
     if (!isManagedPhotoUri(uri)) continue;
@@ -246,19 +301,49 @@ export async function deletePhotoFilesIfUnreferenced(
 }
 
 /**
- * 统计本地 labnotes-photos 目录的文件数量、空间占用与孤儿图片情况。
+ * 统计本地 labnotes-photos 目录（或 Web IndexedDB）的文件数量、空间占用与孤儿图片情况。
  */
 export async function getPhotoStorageStats(
   experiments: Experiment[]
 ): Promise<PhotoStorageStats> {
   if (Platform.OS === 'web') {
-    return {
-      totalFiles: 0,
-      totalBytes: 0,
-      referencedFiles: 0,
-      orphanFiles: 0,
-      orphanBytes: 0,
-    };
+    try {
+      const items = await listWebPhotos();
+      const referencedNames = collectAllReferencedPhotoNames(experiments);
+      let totalFiles = 0;
+      let totalBytes = 0;
+      let referencedFiles = 0;
+      let orphanFiles = 0;
+      let orphanBytes = 0;
+
+      for (const item of items) {
+        totalFiles += 1;
+        totalBytes += item.size;
+        if (referencedNames.has(item.filename)) {
+          referencedFiles += 1;
+        } else {
+          orphanFiles += 1;
+          orphanBytes += item.size;
+        }
+      }
+
+      return {
+        totalFiles,
+        totalBytes,
+        referencedFiles,
+        orphanFiles,
+        orphanBytes,
+      };
+    } catch (error) {
+      console.warn('[LabNotes] Failed to scan web photo stats:', error);
+      return {
+        totalFiles: 0,
+        totalBytes: 0,
+        referencedFiles: 0,
+        orphanFiles: 0,
+        orphanBytes: 0,
+      };
+    }
   }
 
   try {
@@ -313,7 +398,25 @@ export async function cleanupOrphanPhotos(
   experiments: Experiment[]
 ): Promise<OrphanCleanupResult> {
   if (Platform.OS === 'web') {
-    return { deletedCount: 0, freedBytes: 0 };
+    try {
+      const items = await listWebPhotos();
+      const referencedNames = collectAllReferencedPhotoNames(experiments);
+      let deletedCount = 0;
+      let freedBytes = 0;
+
+      for (const item of items) {
+        if (referencedNames.has(item.filename)) continue;
+        const ok = await deleteWebPhoto(item.filename);
+        if (ok) {
+          deletedCount += 1;
+          freedBytes += item.size;
+        }
+      }
+      return { deletedCount, freedBytes };
+    } catch (error) {
+      console.warn('[LabNotes] Failed to cleanup web orphan photos:', error);
+      return { deletedCount: 0, freedBytes: 0 };
+    }
   }
 
   try {

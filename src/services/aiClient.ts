@@ -1,8 +1,15 @@
 /**
  * Unified AI client barrel — re-exports modular services under `src/services/ai/`.
  */
-export { testAIConnection } from './ai/httpClient';
+export { canUseRealAI, testAIConnection } from './ai/httpClient';
 export type { VisionImageInput } from './ai/httpClient';
+export {
+  fetchHostedAIConfig,
+  getCachedHostedAIConfig,
+  isHostedProxySupported,
+  resolveEffectiveAIMode,
+} from './ai/hostedConfig';
+export type { HostedAIConfig } from './ai/hostedConfig';
 
 export {
   createExperimentFromSop,

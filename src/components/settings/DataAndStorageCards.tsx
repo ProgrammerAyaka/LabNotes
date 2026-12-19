@@ -252,7 +252,7 @@ export function DataAndStorageCards({
           imageConfig.jpegQuality * 100
         )}%`;
   const storageSummary =
-    Platform.OS !== 'web' && stats
+    stats && stats.totalFiles > 0
       ? `${qualitySummary} · ${stats.totalFiles} 张 (${formatBytes(stats.totalBytes)})`
       : qualitySummary;
 
@@ -417,65 +417,67 @@ export function DataAndStorageCards({
         )}
 
         {/* Storage Stats & Orphan Cleanup */}
-        {Platform.OS !== 'web' && (
-          <View style={styles.storageBox}>
-            <View style={styles.storageHeader}>
-              <Text style={styles.storageTitle}>本机实验照片空间统计</Text>
-              <Pressable onPress={() => void refreshStats()} hitSlop={8}>
-                {loadingStats ? (
-                  <ActivityIndicator size="small" color={colors.primary} />
-                ) : (
-                  <Text style={styles.refreshText}>刷新</Text>
-                )}
-              </Pressable>
-            </View>
-
-            {stats ? (
-              <>
-                <Text style={styles.storageMetrics}>
-                  共 {stats.totalFiles} 张文件（占用 {formatBytes(stats.totalBytes)}）·
-                  有效引用 {stats.referencedFiles} 张 · 孤儿文件{' '}
-                  <Text
-                    style={{
-                      fontWeight: '700',
-                      color:
-                        stats.orphanFiles > 0 ? colors.amber : colors.success,
-                    }}
-                  >
-                    {stats.orphanFiles} 张（{formatBytes(stats.orphanBytes)}）
-                  </Text>
-                </Text>
-
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.cleanupBtn,
-                    (cleaning || stats.orphanFiles === 0) && styles.disabled,
-                    pressed && styles.pressed,
-                  ]}
-                  onPress={handleCleanupOrphans}
-                  disabled={cleaning || stats.orphanFiles === 0}
-                >
-                  {cleaning ? (
-                    <ActivityIndicator size="small" color={colors.primaryDark} />
-                  ) : (
-                    <Ionicons
-                      name="sparkles-outline"
-                      size={15}
-                      color={colors.primaryDark}
-                    />
-                  )}
-                  <Text style={styles.cleanupBtnText}>
-                    {stats.orphanFiles > 0
-                      ? `一键清理 ${stats.orphanFiles} 张孤儿图片（释放 ${formatBytes(
-                          stats.orphanBytes
-                        )}）`
-                      : '当前无未引用孤儿图片'}
-                  </Text>
-                </Pressable>
-              </>
-            ) : null}
+        <View style={styles.storageBox}>
+          <View style={styles.storageHeader}>
+            <Text style={styles.storageTitle}>
+              {Platform.OS === 'web'
+                ? '本机浏览器实验照片空间统计（IndexedDB）'
+                : '本机实验照片空间统计'}
+            </Text>
+            <Pressable onPress={() => void refreshStats()} hitSlop={8}>
+              {loadingStats ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Text style={styles.refreshText}>刷新</Text>
+              )}
+            </Pressable>
           </View>
-        )}
+
+          {stats ? (
+            <>
+              <Text style={styles.storageMetrics}>
+                共 {stats.totalFiles} 张文件（占用 {formatBytes(stats.totalBytes)}）·
+                有效引用 {stats.referencedFiles} 张 · 孤儿文件{' '}
+                <Text
+                  style={{
+                    fontWeight: '700',
+                    color:
+                      stats.orphanFiles > 0 ? colors.amber : colors.success,
+                  }}
+                >
+                  {stats.orphanFiles} 张（{formatBytes(stats.orphanBytes)}）
+                </Text>
+              </Text>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.cleanupBtn,
+                  (cleaning || stats.orphanFiles === 0) && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+                onPress={handleCleanupOrphans}
+                disabled={cleaning || stats.orphanFiles === 0}
+              >
+                {cleaning ? (
+                  <ActivityIndicator size="small" color={colors.primaryDark} />
+                ) : (
+                  <Ionicons
+                    name="sparkles-outline"
+                    size={15}
+                    color={colors.primaryDark}
+                  />
+                )}
+                <Text style={styles.cleanupBtnText}>
+                  {stats.orphanFiles > 0
+                    ? `一键清理 ${stats.orphanFiles} 张孤儿图片（释放 ${formatBytes(
+                        stats.orphanBytes
+                      )}）`
+                    : '当前无未引用孤儿图片'}
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
+        </View>
       </CollapsibleSection>
 
       {/* Restore Preview & Strategy Modal */}

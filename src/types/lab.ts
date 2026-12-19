@@ -143,13 +143,19 @@ export interface Experiment {
   report?: StructuredReport;
 }
 
+export type AIMode = 'hosted' | 'custom' | 'mock';
+
 export interface AISettings {
-  /** 开启演示模式后，即使没有配置 API Key 也可以完整体验 P0 流程 */
+  /** AI 运行模式：hosted=内置免配置中转代理（Web 默认）、custom=自定义 API Key、mock=本地演示模式 */
+  aiMode?: AIMode;
+  /** 开启演示模式后，即使没有配置 API Key 也可以完整体验 P0 流程（与 aiMode 向下兼容） */
   useMockMode: boolean;
   /** OpenAI 兼容接口地址，默认阿里云百炼 / 千问兼容模式 */
   baseUrl: string;
-  /** 本地安全存储的 API Key */
+  /** 本地安全存储的 API Key（仅 custom 模式需要） */
   apiKey: string;
+  /** 可选：若服务端内置代理开启了应急访问口令，用户可在此填写 */
+  accessCode?: string;
   /** 主模型（步骤规划、碎字润色、报告总结），默认 deepseek-v4.1-flash-1017 */
   model: string;
   /** 可选：专门用于看图写图注的视觉模型（如 qwen-vl-max / qwen-vl-plus）；留空则尝试用主模型 */
@@ -159,9 +165,11 @@ export interface AISettings {
 }
 
 export const DEFAULT_AI_SETTINGS: AISettings = {
+  aiMode: undefined,
   useMockMode: true,
   baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   apiKey: '',
+  accessCode: '',
   model: 'deepseek-v4.1-flash-1017',
   visionModel: '',
   maxTokens: '',

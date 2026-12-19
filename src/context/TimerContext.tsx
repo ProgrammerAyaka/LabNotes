@@ -13,7 +13,10 @@ import { AppState, Platform, Vibration } from 'react-native';
 import { ActiveTimer } from '../components/experiment/ActiveTimerBar';
 import {
   cancelTimerNotification,
+  ensureNotificationPermission,
+  fireWebTimerFinishedAlert,
   initTimerNotifications,
+  primeWebTimerAudio,
   scheduleTimerNotification,
 } from '../services/timerNotifications';
 import { ExperimentStep } from '../types/lab';
@@ -144,15 +147,21 @@ export function TimerProvider({
         })
       );
 
-      if (newlyFinished.length > 0 && AppState.currentState === 'active') {
-        if (Platform.OS !== 'web') {
-          Vibration.vibrate([0, 400, 200, 400]);
-        }
+      if (newlyFinished.length > 0) {
         const first = newlyFinished[0];
-        showNotice(
-          '⏱ 实验倒计时已结束',
-          `第 ${first.stepOrder} 步「${first.stepTitle}」计时到点！请及时回到实验台操作或拍照留档。`
-        );
+        if (Platform.OS === 'web') {
+          void fireWebTimerFinishedAlert({
+            stepOrder: first.stepOrder,
+            stepTitle: first.stepTitle,
+            experimentTitle: first.experimentTitle,
+          });
+        } else if (AppState.currentState === 'active') {
+          Vibration.vibrate([0, 400, 200, 400]);
+          showNotice(
+            '⏱ 实验倒计时已结束',
+            `第 ${first.stepOrder} 步「${first.stepTitle}」计时到点！请及时回到实验台操作或拍照留档。`
+          );
+        }
       }
     };
 
@@ -170,6 +179,11 @@ export function TimerProvider({
   const startTimer = useCallback(
     async ({ experimentId, experimentTitle, step, totalSeconds }: StartTimerPayload) => {
       if (totalSeconds <= 0) return;
+
+      if (Platform.OS === 'web') {
+        primeWebTimerAudio();
+        void ensureNotificationPermission();
+      }
 
       const existing = timersRef.current.find((t) => t.stepId === step.id);
       if (existing?.notificationId) {

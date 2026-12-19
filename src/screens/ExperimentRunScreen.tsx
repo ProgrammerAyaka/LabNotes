@@ -37,6 +37,7 @@ import {
   deletePhotoFilesIfUnreferenced,
   processAndPersistPhoto,
 } from '../services/imageManager';
+import { pickWebImages } from '../services/webCameraPicker';
 import { createId, readPhotoBase64 } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
 import { configureSmoothLayoutTransition, motion } from '../theme/motion';
@@ -368,43 +369,62 @@ export function ExperimentRunScreen({
     source: 'camera' | 'library'
   ) => {
     try {
-      if (source === 'camera' && Platform.OS !== 'web') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) {
-          showNotice('需要相机权限', '请在系统设置中允许 LabNotes 访问相机后再拍照。');
+      let pickedAssets: Array<{
+        uri: string;
+        base64?: string | null;
+        mimeType?: string | null;
+        width?: number;
+        height?: number;
+      }> = [];
+
+      if (Platform.OS === 'web') {
+        const webAssets = await pickWebImages(source, {
+          multiple: source === 'library',
+          maxCount: 10,
+        });
+        pickedAssets = webAssets.map((a) => ({
+          uri: a.uri,
+          mimeType: a.mimeType,
+        }));
+      } else {
+        if (source === 'camera') {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) {
+            showNotice('需要相机权限', '请在系统设置中允许 LabNotes 访问相机后再拍照。');
+            return;
+          }
+        } else {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) {
+            showNotice('需要相册权限', '请在系统设置中允许 LabNotes 读取相册图片。');
+            return;
+          }
+        }
+
+        const result =
+          source === 'camera'
+            ? await ImagePicker.launchCameraAsync({
+                mediaTypes: ['images'],
+                quality: 1,
+                base64: false,
+                allowsEditing: false,
+              })
+            : await ImagePicker.launchImageLibraryAsync({
+                mediaTypes: ['images'],
+                quality: 1,
+                base64: false,
+                allowsEditing: false,
+                allowsMultipleSelection: true,
+                orderedSelection: true,
+                selectionLimit: 10,
+              });
+
+        if (result.canceled || !result.assets || result.assets.length === 0) {
           return;
         }
-      } else if (source === 'library' && Platform.OS !== 'web') {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-          showNotice('需要相册权限', '请在系统设置中允许 LabNotes 读取相册图片。');
-          return;
-        }
+        pickedAssets = result.assets.filter((a) => Boolean(a.uri));
       }
 
-      const result =
-        source === 'camera' && Platform.OS !== 'web'
-          ? await ImagePicker.launchCameraAsync({
-              mediaTypes: ['images'],
-              quality: 1,
-              base64: false,
-              allowsEditing: false,
-            })
-          : await ImagePicker.launchImageLibraryAsync({
-              mediaTypes: ['images'],
-              quality: 1,
-              base64: Platform.OS === 'web',
-              allowsEditing: false,
-              allowsMultipleSelection: true,
-              orderedSelection: true,
-              selectionLimit: 10,
-            });
-
-      if (result.canceled || !result.assets || result.assets.length === 0) {
-        return;
-      }
-
-      const pickedAssets = result.assets.filter((a) => Boolean(a.uri));
       if (pickedAssets.length === 0) {
         return;
       }

@@ -21,6 +21,11 @@ import {
   getPhotosDirectory,
   isManagedPhotoUri,
 } from './imageManager';
+import {
+  getWebPhotoRecord,
+  makeWebIdbPhotoUri,
+  putWebPhoto,
+} from './webPhotoStore';
 
 const BACKUP_FORMAT = 'labnotes-backup';
 const BACKUP_SCHEMA_VERSION = 1;
@@ -141,10 +146,12 @@ function normalizeExperimentsForBackup(experiments: Experiment[]): {
 
 function resolvePortableUriToLocal(uri: string | undefined): string | undefined {
   if (!uri) return uri;
-  if (Platform.OS === 'web') return uri;
   if (uri.startsWith(PHOTO_REF_PREFIX)) {
     const filename = uri.slice(PHOTO_REF_PREFIX.length).trim();
     if (filename) {
+      if (Platform.OS === 'web') {
+        return makeWebIdbPhotoUri(filename);
+      }
       const file = new File(getPhotosDirectory(), filename);
       return file.uri;
     }
@@ -279,7 +286,23 @@ export async function exportFullBackupZip(
   zipEntries['manifest.json'] = manifestBytes;
 
   let packedPhotos = 0;
-  if (Platform.OS !== 'web') {
+  if (Platform.OS === 'web') {
+    for (const filename of managedFilenames) {
+      try {
+        const record = await getWebPhotoRecord(filename);
+        if (record?.blob) {
+          const buf = await record.blob.arrayBuffer();
+          zipEntries[`${PHOTO_REF_PREFIX}${filename}`] = [
+            new Uint8Array(buf),
+            { level: 0 },
+          ];
+          packedPhotos += 1;
+        }
+      } catch (err) {
+        console.warn('[LabNotes] Skipped unreadable web photo during zip backup:', filename, err);
+      }
+    }
+  } else {
     const photosDir = getPhotosDirectory();
     for (const filename of managedFilenames) {
       try {
@@ -308,7 +331,7 @@ export async function exportFullBackupZip(
       ok: true,
       fileName,
       photoCount: packedPhotos,
-      message: `已下载完整备份包：${fileName}`,
+      message: `已下载完整备份包 ${fileName}（含 ${state.sops.length} 份 SOP、${state.experiments.length} 份实验记录、${packedPhotos} 张照片，不含 API Key）。`,
     };
   }
 
@@ -472,7 +495,22 @@ export async function executeBackupRestore(
 ): Promise<RestoredBackupPayload> {
   let restoredPhotos = 0;
 
-  if (Platform.OS !== 'web') {
+  if (Platform.OS === 'web') {
+    for (const [filename, data] of Object.entries(inspected.photoEntries)) {
+      try {
+        const mimeType = filename.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg';
+        const copy = new Uint8Array(data.byteLength);
+        copy.set(data);
+        const blob = new Blob([copy.buffer], { type: mimeType });
+        const ok = await putWebPhoto(filename, blob);
+        if (ok) restoredPhotos += 1;
+      } catch (err) {
+        console.warn('[LabNotes] Failed to restore web photo:', filename, err);
+      }
+    }
+  } else {
     const photosDir = getPhotosDirectory();
     for (const [filename, data] of Object.entries(inspected.photoEntries)) {
       try {

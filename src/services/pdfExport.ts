@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 import { readPhotoBase64 } from '../storage/storage';
 import { Experiment, PersonalSop } from '../types/lab';
 import { captionSourceLabel, formatDateTime, formatShortTime } from '../utils/format';
+import { isWebIdbPhotoUri, readWebPhotoBase64 } from './webPhotoStore';
 
 function escapeHtml(text: string): string {
   return text
@@ -31,7 +32,14 @@ function sanitizeFilename(name: string): string {
 async function resolveImageDataUrl(uri: string): Promise<string | null> {
   if (!uri) return null;
   if (uri.startsWith('data:')) return uri;
-  if (Platform.OS === 'web') return uri;
+  if (Platform.OS === 'web') {
+    if (isWebIdbPhotoUri(uri)) {
+      const res = await readWebPhotoBase64(uri);
+      if (!res) return null;
+      return `data:${res.mimeType};base64,${res.base64}`;
+    }
+    return uri;
+  }
 
   const base64 = await readPhotoBase64(uri);
   if (!base64) return null;

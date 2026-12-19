@@ -4,7 +4,6 @@ import * as ImagePicker from 'expo-image-picker';
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -16,12 +15,16 @@ import {
   View,
 } from 'react-native';
 
+import { LabImage } from './LabImage';
+import { IMAGE_QUALITY_PRESETS } from '../config/imageConfig';
 import { parseProtocolToSop, VisionImageInput } from '../services/aiClient';
 import {
   ParsedSharedSopResult,
   pickSopDocumentFile,
   tryParseSharedSop,
 } from '../services/sopShare';
+import { pickWebImages } from '../services/webCameraPicker';
+import { compressWebImage } from '../services/webImageCompressor';
 import { createId } from '../storage/storage';
 import { colors, radii, spacing } from '../theme/colors';
 import { AISettings, PersonalSop } from '../types/lab';
@@ -102,13 +105,40 @@ export function ImportSopModal({
         return;
       }
 
-      if (source === 'camera' && Platform.OS !== 'web') {
+      if (Platform.OS === 'web') {
+        const webAssets = await pickWebImages(source, {
+          multiple: source === 'library',
+          maxCount: remaining,
+        });
+        if (webAssets.length === 0) return;
+
+        const added: PickedSopPhoto[] = [];
+        for (const asset of webAssets) {
+          const compressed = await compressWebImage(
+            asset.uri,
+            IMAGE_QUALITY_PRESETS.balanced,
+            { mimeType: asset.mimeType, needBase64: true }
+          );
+          added.push({
+            id: createId('sop_img'),
+            uri: asset.uri,
+            base64: compressed.base64,
+            mimeType: compressed.mimeType,
+          });
+        }
+        if (added.length > 0) {
+          setPickedImages((prev) => [...prev, ...added]);
+        }
+        return;
+      }
+
+      if (source === 'camera') {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
         if (!perm.granted) {
           showNotice('需要相机权限', '请在系统设置中允许 LabNotes 使用相机拍摄 Protocol。');
           return;
         }
-      } else if (source === 'library' && Platform.OS !== 'web') {
+      } else {
         const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
         if (!perm.granted) {
           showNotice('需要相册权限', '请在系统设置中允许 LabNotes 访问相册。');
@@ -117,7 +147,7 @@ export function ImportSopModal({
       }
 
       const result =
-        source === 'camera' && Platform.OS !== 'web'
+        source === 'camera'
           ? await ImagePicker.launchCameraAsync({
               mediaTypes: ['images'],
               quality: 0.45,
@@ -374,7 +404,7 @@ export function ImportSopModal({
                 >
                   {pickedImages.map((img, idx) => (
                     <View key={img.id} style={styles.previewItem}>
-                      <Image source={{ uri: img.uri }} style={styles.previewImg} />
+                      <LabImage source={{ uri: img.uri }} style={styles.previewImg} />
                       <View style={styles.pageBadge}>
                         <Text style={styles.pageBadgeText}>P{idx + 1}</Text>
                       </View>

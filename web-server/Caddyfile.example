@@ -1,0 +1,48 @@
+# =====================================================================
+# LabNotes PWA + 现有中转站（Caddy + Let's Encrypt IP 证书）对接模板
+# =====================================================================
+#
+# 方案 A（最推荐 · 零冲突）：开放独立 HTTPS 端口（如 8443）专供 LabNotes PWA
+#   - Caddy 会自动复用 https://<YOUR_SERVER_IP> 的 Let's Encrypt IP 证书，
+#     完全不干扰 443 端口上你原有中转站的管理页与 /v1/* 接口。
+#   - 记得在云厂商安全组放行 TCP 8443 端口。
+#   - 用户访问地址：https://<YOUR_SERVER_IP>:8443
+#
+# https://<YOUR_SERVER_IP>:8443 {
+#     tls {
+#         issuer acme {
+#             profile shortlived
+#         }
+#     }
+#     encode zstd gzip
+#     reverse_proxy 127.0.0.1:8787 {
+#         header_up X-Real-IP {remote_host}
+#         flush_interval -1
+#     }
+# }
+
+# =====================================================================
+# 方案 B（443 同端口共栖 · 无需带端口号，链接更短更美观）：
+#   如果你原中转站只需保留 /v1/*（以及如 /console/* 等 API/管理路径），
+#   可以直接在现有 https://<YOUR_SERVER_IP> 站点块中按路径分流：
+#
+# https://<YOUR_SERVER_IP> {
+#     tls {
+#         issuer acme {
+#             profile shortlived
+#         }
+#     }
+#     encode zstd gzip
+#
+#     # 原有中转站 API 路径保持不变
+#     handle /v1/* {
+#         reverse_proxy 127.0.0.1:你的中转站端口
+#     }
+#
+#     # LabNotes PWA 前端与 /api/ai/* 安全代理
+#     handle {
+#         reverse_proxy 127.0.0.1:8787 {
+#             header_up X-Real-IP {remote_host}
+#         }
+#     }
+# }

@@ -1,0 +1,15 @@
+services:
+  labnotes-web:
+    build:
+      context: ..
+      dockerfile: web-server/Dockerfile
+    container_name: labnotes-web
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8787:8787"
+    # 若上游中转站运行在宿主机本地端口（如 127.0.0.1:3000），可取消下行注释，
+    # 并在 .env 中将 UPSTREAM_BASE_URL 设为 http://host.docker.internal:3000/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

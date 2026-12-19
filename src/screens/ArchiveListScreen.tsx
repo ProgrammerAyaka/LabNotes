@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 
+import { LabImage } from '../components/LabImage';
 import { ProjectModal } from '../components/ProjectModal';
 import { colors, radii, spacing } from '../theme/colors';
 import { Experiment, LabProject } from '../types/lab';
@@ -652,7 +652,7 @@ export function ArchiveListScreen({
                     </Text>
                   </View>
                   {coverPhoto ? (
-                    <Image
+                    <LabImage
                       source={{ uri: coverPhoto.uri }}
                       style={styles.coverThumb}
                     />

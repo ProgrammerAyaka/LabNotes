@@ -32,6 +32,14 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
+      "bundler": "metro",
+      "output": "single",
+      "lang": "zh-CN",
+      "name": "LabNotes · AI 生物实验助手",
+      "shortName": "LabNotes",
+      "description": "面向湿实验科研人员的 AI 移动实验记录本与 SOP 助手，支持步骤拆解、拍照图注、质检排错与一键归档。",
+      "themeColor": "#0D7A6F",
+      "backgroundColor": "#F4F7F6",
       "favicon": "./assets/favicon.png"
     },
     "plugins": [

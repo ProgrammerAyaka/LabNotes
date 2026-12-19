@@ -1,5 +1,6 @@
 # LabNotes · AI 移动生物实验记录与 SOP 助手
 
+[![Try Web PWA](https://img.shields.io/badge/Try_Web_PWA-在线体验-0D7A6F?logo=googlechrome&logoColor=white)](https://labnotes.153345.xyz)
 [![Download Android APK](https://img.shields.io/github/v/release/ProgrammerAyaka/LabNotes?label=Download%20APK&color=0E7C6B&logo=android)](https://github.com/ProgrammerAyaka/LabNotes/releases/latest)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
 [![Expo](https://img.shields.io/badge/Expo-~58.1-000020.svg)](https://expo.dev/)
@@ -8,20 +9,36 @@
 
 **LabNotes** 是一款面向生物湿实验新手与科研人员的开源移动端实验助手（支持 iOS / Android / Web）。它帮助你在实验台前把零碎的口头交代、随手拍摄的过程/结果照片和碎片备注，实时转化为结构化的规范实验报告，并逐步沉淀为可复用、可分享的个人标准 SOP。
 
-> **隐私优先 · BYOK（自带密钥）**：所有实验记录、照片与 API Key 均保存在本地设备中（原生端 API Key 经 `expo-secure-store` 加密存储），不经过任何第三方中转服务器；同时内置**本地演示模式（Mock）**，无需配置 API Key 即可完整体验核心流程。
+> **隐私优先 · 本地存储**：所有实验记录与实验照片均仅保存在你自己的设备本地（原生端存储于应用私有目录与 `expo-secure-store`，Web/PWA 端经压缩存于浏览器 IndexedDB），支持随时导出 `.json` / `.zip` 备份并在手机与网页间无损迁移；在线体验版已内置免费体验 AI，也随时支持切换为自带密钥（BYOK）或离线演示模式（Mock）。
 
 ---
 
-## 下载安装包
+## 在线体验与下载
 
-想直接体验无需配置开发环境？前往 Releases 页面下载最新 Android 安装包（`.apk`）：
+### 方式一：免安装在线体验（Web / PWA · 支持 iPhone / Android / 电脑）
+
+不想下载安装包或暂时没有配置自己的 API Key？直接用浏览器打开即可零门槛体验全部核心功能：
+
+* **[点击立即体验 LabNotes 在线版（https://labnotes.153345.xyz）](https://labnotes.153345.xyz)**
+
+> **Web / PWA 使用提示**：
+> - **开箱即用**：已内置免费体验 AI（含每日体验额度，日常实验充裕），无需注册账号、无需填 Key；重度使用可随时在底栏 **AI 设置** 中切换为你自己的 API Key。
+> - **添加到手机主屏幕（强烈推荐）**：
+>   - **iPhone / iPad（Safari）**：打开后点击底部「分享 📤 → 添加到主屏幕」，即可全屏运行如原生 App；
+>   - **Android（Chrome / Edge）**：打开后点击顶部提示条「立即安装」即可添加到桌面；
+>   - **微信内打开**：建议点击右上角「⋯ → 在浏览器中打开」，可获得最佳拍照、PDF 导出与桌面安装体验。
+> - **数据互通**：Web 端导出的 `.zip` 完整备份包（含全部实验照片）可直接导入 Android APK，反之亦然。
+
+### 方式二：下载 Android 安装包（`.apk`）
+
+需要离线原生体验或后台锁屏强提醒？前往 Releases 页面下载最新 Android 安装包：
 
 * **[点击下载最新 Android APK（GitHub Releases）](https://github.com/ProgrammerAyaka/LabNotes/releases/latest)**
 
 > **安装与升级提示**：
 > - 首次安装：下载 `.apk` 后在手机上允许「安装未知来源应用」即可安装。
 > - 覆盖升级：若手机上已安装旧版 LabNotes，**请勿卸载**，直接安装新版 APK 即可无损保留原有 SOP 与实验记录。
-> - iOS 用户目前需自行通过源码或 EAS Build 构建安装（见下方「快速开始」）。
+> - iOS 用户推荐使用上方 **Web / PWA（添加到主屏幕）**，或自行通过源码 / EAS Build 构建安装（见下方「快速开始」）。
 
 ---
 
@@ -83,25 +100,29 @@
 
 ## 技术栈与项目结构
 
-* **框架**：Expo (`~58.1`) + React Native (`0.88`) + React (`19.3`) + TypeScript (`6.0`)
-* **本地存储**：`@react-native-async-storage/async-storage`、`expo-secure-store`、`expo-file-system`
-* **多媒体与导出**：`expo-image-picker`、`expo-print`、`expo-sharing`、`expo-clipboard`、`expo-document-picker`
-* **AI 接入**：兼容 OpenAI Chat Completions 标准接口（默认预设支持阿里云百炼 / DeepSeek / 通义千问等文本与视觉多模态模型）
+* **框架**：Expo (`~58.1`) + React Native (`0.88`) + React Native Web (`0.21`) + React (`19.3`) + TypeScript (`6.0`)
+* **本地存储**：`@react-native-async-storage/async-storage`、`expo-secure-store`、`expo-file-system`、浏览器 IndexedDB + HTML5 Canvas 无裁剪压缩（PWA 端）
+* **多媒体与导出**：`expo-image-picker`、`expo-print`、`expo-sharing`、`expo-clipboard`、`expo-document-picker`、`fflate`（跨端 ZIP 备份）
+* **AI 接入**：兼容 OpenAI Chat Completions 标准接口（支持内置代理模式、自定义 API Key 及离线 Mock 模式）
 
 ```text
 LabNotes/
 ├── App.tsx                     # 应用主入口与页面状态管理
-├── app.json                    # Expo 应用配置与权限声明
+├── app.json                    # Expo 应用配置、权限与 PWA 元数据
 ├── eas.json                    # EAS 云端构建配置
 ├── assets/                     # 应用图标与启动图资源
+├── public/                     # PWA 模板（index.html、manifest.webmanifest、sw.js、图标）
+├── scripts/                    # PWA 图标生成与静态包精简脚本
+├── web-server/                 # 可选零依赖 Node.js PWA 静态托管与安全 AI 代理网关
 └── src/
-    ├── components/             # 弹窗与交互组件（配液换算、SOP 分享/导入、图片预览、步骤排序等）
+    ├── components/             # 弹窗与交互组件（新手引导、PWA 安装引导、配液换算、SOP 分享等）
+    ├── data/                   # 开箱湿实验示例数据包（一键载入体验）
     ├── screens/                # 主界面（实验台、归档列表、报告详情、SOP 库、设置等）
-    ├── services/               # AI 调用封装、Markdown/PDF 导出、SOP 分享编解码
+    ├── services/               # AI 调用、Web IndexedDB 图片库、备份还原、Markdown/PDF 导出
     ├── storage/                # 本地持久化与图片归档存储
     ├── theme/                  # 色彩与间距主题定义
     ├── types/                  # 核心数据结构与类型定义
-    └── utils/                  # 格式化、倒计时与弹窗工具
+    └── utils/                  # 格式化、倒计时、环境检测与弹窗工具
 ```
 
 ---
@@ -136,7 +157,24 @@ npx expo start
 npx tsc --noEmit
 ```
 
-### 4. 自行打包（Fork / 二次构建说明）
+### 4. Web / PWA 生产构建与自托管部署
+
+如果你希望为课题组自建一个免配置 API Key 的内部 Web / PWA 版本：
+
+```bash
+# 1. 生成 PWA 图标并构建静态产物到 dist/
+npm run web:build
+
+# 2. 复制并填写服务端网关环境变量（上游中转地址、密钥、模型、限流等）
+cp web-server/.env.example web-server/.env
+
+# 3. 零依赖启动网关（Node 20+，也支持 Docker Compose）
+npm run web:server
+```
+
+详见 [web-server/README.md](./web-server/README.md)（内含 Docker Compose、Caddy 与 Nginx 反代模板）。
+
+### 5. 自行打包移动端（Fork / 二次构建说明）
 如需使用你自己的 Expo 账号通过 EAS Build 打包 APK / IPA，请先修改 [app.json](./app.json) 中的以下字段：
 * `expo.ios.bundleIdentifier`（替换为你的反向域名）
 * `expo.android.package`（替换为你的包名）

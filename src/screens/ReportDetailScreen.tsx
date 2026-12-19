@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 
+import { LabImage } from '../components/LabImage';
 import { diagnosisMeta, PhotoViewerModal } from '../components/PhotoViewerModal';
 import { useHardwareBack } from '../hooks/useHardwareBack';
 import {
@@ -426,7 +426,7 @@ export function ReportDetailScreen({
                       })
                     }
                   >
-                    <Image
+                    <LabImage
                       source={{ uri: fig.photo.uri }}
                       style={styles.figureImage}
                       resizeMode="cover"

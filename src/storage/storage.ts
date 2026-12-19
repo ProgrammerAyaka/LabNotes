@@ -3,7 +3,9 @@ import { File } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { isHostedProxySupported } from '../services/ai/hostedConfig';
 import { processAndPersistPhoto } from '../services/imageManager';
+import { isWebIdbPhotoUri, readWebPhotoBase64 } from '../services/webPhotoStore';
 import {
   AISettings,
   DEFAULT_AI_SETTINGS,
@@ -95,14 +97,40 @@ export async function loadAISettings(): Promise<AISettings> {
       apiKey = (await AsyncStorage.getItem(API_KEY_WEB_FALLBACK_KEY)) ?? '';
     }
 
-    return {
+    // Web 端首次打开默认启用免配置「内置 AI」模式，最大程度降低上手门槛
+    const isFreshWebUser = !raw && Platform.OS === 'web' && isHostedProxySupported();
+    if (isFreshWebUser) {
+      return {
+        ...DEFAULT_AI_SETTINGS,
+        aiMode: 'hosted',
+        useMockMode: false,
+        apiKey,
+      };
+    }
+
+    const merged: AISettings = {
       ...DEFAULT_AI_SETTINGS,
       ...baseSettings,
       apiKey,
     };
+
+    // 兼容旧版 Web 缓存：如果用户从未填过 Key 且未显式选择 aiMode，升级为默认内置 AI
+    if (
+      Platform.OS === 'web' &&
+      isHostedProxySupported() &&
+      merged.aiMode === undefined &&
+      !apiKey.trim()
+    ) {
+      merged.aiMode = 'hosted';
+      merged.useMockMode = false;
+    }
+
+    return merged;
   } catch (error) {
     console.warn('[LabNotes] Failed to load AI settings:', error);
-    return { ...DEFAULT_AI_SETTINGS };
+    return Platform.OS === 'web' && isHostedProxySupported()
+      ? { ...DEFAULT_AI_SETTINGS, aiMode: 'hosted', useMockMode: false }
+      : { ...DEFAULT_AI_SETTINGS };
   }
 }
 
@@ -147,6 +175,10 @@ export async function readPhotoBase64(uri: string): Promise<string | undefined> 
     return commaIdx >= 0 ? uri.slice(commaIdx + 1) : undefined;
   }
   if (Platform.OS === 'web') {
+    if (isWebIdbPhotoUri(uri)) {
+      const res = await readWebPhotoBase64(uri);
+      return res?.base64;
+    }
     return undefined;
   }
   try {

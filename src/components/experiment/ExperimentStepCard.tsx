@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,6 +18,7 @@ import {
   formatCountdown,
   formatDurationLabel,
 } from '../../utils/timer';
+import { LabImage } from '../LabImage';
 import { diagnosisMeta } from '../PhotoViewerModal';
 import { ScalePressable } from '../motion/ScalePressable';
 import { ActiveTimer } from './ActiveTimerBar';
@@ -456,7 +456,7 @@ export function ExperimentStepCard({
                       ]}
                       onPress={() => onOpenPhoto(photo)}
                     >
-                      <Image
+                      <LabImage
                         source={{ uri: photo.uri }}
                         style={styles.photoThumb}
                       />

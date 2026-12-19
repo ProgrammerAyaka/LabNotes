@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -8,6 +9,7 @@ import {
   StyleSheet,
   Text,
   ToastAndroid,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -15,7 +17,10 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { ActiveTimerBar } from './src/components/experiment/ActiveTimerBar';
 import { ScalePressable } from './src/components/motion/ScalePressable';
 import { ScreenTransition } from './src/components/motion/ScreenTransition';
+import { PwaInstallBanner } from './src/components/onboarding/PwaInstallBanner';
+import { WelcomeGuideModal } from './src/components/onboarding/WelcomeGuideModal';
 import { TimerProvider, useTimers } from './src/context/TimerContext';
+import { buildSampleLabPack } from './src/data/sampleLabData';
 import { useHardwareBack } from './src/hooks/useHardwareBack';
 import { ArchiveListScreen } from './src/screens/ArchiveListScreen';
 import { ExperimentRunScreen } from './src/screens/ExperimentRunScreen';
@@ -24,7 +29,7 @@ import { ReportDetailScreen } from './src/screens/ReportDetailScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { SopDetailScreen } from './src/screens/SopDetailScreen';
 import { SopLibraryScreen } from './src/screens/SopLibraryScreen';
-import { createExperimentFromSop } from './src/services/aiClient';
+import { createExperimentFromSop, fetchHostedAIConfig } from './src/services/aiClient';
 import { RestoredBackupPayload } from './src/services/backupService';
 import {
   collectExperimentPhotoUris,
@@ -50,6 +55,9 @@ import {
   LabProject,
   PersonalSop,
 } from './src/types/lab';
+import { showNotice } from './src/utils/confirm';
+
+const ONBOARDING_SEEN_KEY = '@labnotes/onboarding_v1_seen';
 
 type TabKey = 'bench' | 'archive' | 'sops' | 'settings';
 
@@ -66,11 +74,16 @@ function MainApp({
     dismissTimer,
     clearTimersForExperiment,
   } = useTimers();
+  const { width: viewportWidth } = useWindowDimensions();
+  const isDesktopWeb = Platform.OS === 'web' && viewportWidth > 520;
+
   const [hydrated, setHydrated] = useState(false);
   const [projects, setProjects] = useState<LabProject[]>([]);
   const [experiments, setExperiments] = useState<Experiment[]>([]);
   const [sops, setSops] = useState<PersonalSop[]>([]);
   const [settings, setSettings] = useState<AISettings>(DEFAULT_AI_SETTINGS);
+  const [welcomeGuideOpen, setWelcomeGuideOpen] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabKey>('bench');
   const [tabHistory, setTabHistory] = useState<TabKey[]>([]);
@@ -97,24 +110,71 @@ function MainApp({
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [loadedProjects, loadedExperiments, loadedSops, loadedSettings] =
-        await Promise.all([
-          loadProjects(),
-          loadExperiments(),
-          loadSops(),
-          loadAISettings(),
-        ]);
+      const [
+        loadedProjects,
+        loadedExperiments,
+        loadedSops,
+        loadedSettings,
+        onboardingSeen,
+      ] = await Promise.all([
+        loadProjects(),
+        loadExperiments(),
+        loadSops(),
+        loadAISettings(),
+        AsyncStorage.getItem(ONBOARDING_SEEN_KEY).catch(() => null),
+        Platform.OS === 'web' ? fetchHostedAIConfig() : Promise.resolve(null),
+      ]);
       if (!mounted) return;
       setProjects(loadedProjects);
       setExperiments(loadedExperiments);
       setSops(loadedSops);
       setSettings(loadedSettings);
+      if (
+        !onboardingSeen &&
+        loadedExperiments.length === 0 &&
+        loadedSops.length === 0
+      ) {
+        setWelcomeGuideOpen(true);
+      }
       setHydrated(true);
     })();
     return () => {
       mounted = false;
     };
   }, []);
+
+  const handleCloseWelcomeGuide = () => {
+    setWelcomeGuideOpen(false);
+    void AsyncStorage.setItem(ONBOARDING_SEEN_KEY, '1').catch(() => {});
+  };
+
+  const handleLoadSampleData = () => {
+    const sample = buildSampleLabPack();
+    const hasProj = projects.some((p) => p.id === sample.project.id);
+    const hasSop = sops.some((s) => s.id === sample.sop.id);
+    const hasExp = experiments.some((e) => e.id === sample.experiment.id);
+
+    const nextProjects = hasProj ? projects : [sample.project, ...projects];
+    const nextSops = hasSop ? sops : [sample.sop, ...sops];
+    const nextExperiments = hasExp
+      ? experiments
+      : [sample.experiment, ...experiments];
+
+    if (!hasProj) persistProjects(nextProjects);
+    if (!hasSop) persistSops(nextSops);
+    if (!hasExp) persistExperiments(nextExperiments);
+
+    setSelectedProjectId(sample.project.id);
+    setRunningExperimentId(null);
+    setViewingSopId(null);
+    navigateToTab('archive');
+    setViewingReportId(sample.experiment.id);
+
+    showNotice(
+      '已载入示例实验数据',
+      '正在为你展示一份完整的「SDS-PAGE 蛋白电泳」归档报告；稍后也可以去底栏「SOP 技能」体验配方自动倍比计算器，或随时删除示例记录。'
+    );
+  };
 
   const persistExperiments = (next: Experiment[]) => {
     setExperiments(next);
@@ -412,9 +472,24 @@ function MainApp({
     : `tab_${activeTab}`;
 
   return (
-    <View style={styles.webOuterShell}>
-      <SafeAreaView style={styles.appFrame} edges={['top', 'bottom']}>
+    <View
+      style={[
+        styles.webOuterShell,
+        isDesktopWeb && styles.webOuterShellDesktop,
+      ]}
+    >
+      <SafeAreaView
+        style={[styles.appFrame, isDesktopWeb && styles.appFrameDesktop]}
+        edges={['top', 'bottom']}
+      >
         <StatusBar style="dark" />
+
+        {Platform.OS === 'web' && (
+          <PwaInstallBanner
+            manualModalVisible={installGuideOpen}
+            onCloseManualModal={() => setInstallGuideOpen(false)}
+          />
+        )}
 
         {floatingGlobalTimers.length > 0 && (
           <ActiveTimerBar
@@ -525,6 +600,9 @@ function MainApp({
               experiments={experiments}
               onSaveSettings={handleSaveSettings}
               onRestoreBackup={handleRestoreBackup}
+              onOpenWelcomeGuide={() => setWelcomeGuideOpen(true)}
+              onLoadSampleData={handleLoadSampleData}
+              onOpenInstallGuide={() => setInstallGuideOpen(true)}
             />
           )}
           </ScreenTransition>
@@ -560,6 +638,15 @@ function MainApp({
             />
           </View>
         )}
+
+        <WelcomeGuideModal
+          visible={welcomeGuideOpen}
+          onClose={handleCloseWelcomeGuide}
+          onLoadSampleData={handleLoadSampleData}
+          onOpenInstallGuide={
+            Platform.OS === 'web' ? () => setInstallGuideOpen(true) : undefined
+          }
+        />
       </SafeAreaView>
     </View>
   );
@@ -650,21 +737,23 @@ export default function App() {
 const styles = StyleSheet.create({
   webOuterShell: {
     flex: 1,
-    backgroundColor: Platform.OS === 'web' ? '#E4ECE9' : colors.bg,
-    alignItems: Platform.OS === 'web' ? 'center' : 'stretch',
+    backgroundColor: colors.bg,
+    alignItems: 'stretch',
+  },
+  webOuterShellDesktop: {
+    backgroundColor: '#E4ECE9',
+    alignItems: 'center',
   },
   appFrame: {
     flex: 1,
     width: '100%',
-    maxWidth: Platform.OS === 'web' ? 460 : undefined,
     backgroundColor: colors.bg,
-    ...(Platform.OS === 'web'
-      ? {
-          borderLeftWidth: 1,
-          borderRightWidth: 1,
-          borderColor: colors.border,
-        }
-      : {}),
+  },
+  appFrameDesktop: {
+    maxWidth: 460,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: colors.border,
   },
   screenArea: {
     flex: 1,
